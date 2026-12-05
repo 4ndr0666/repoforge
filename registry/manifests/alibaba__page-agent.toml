@@ -1,0 +1,15 @@
+schema_version = "1.0"
+id = "alibaba/page-agent"
+name = "page-agent"
+category = "the-next-new-thing"
+subcategory = "node_ephemeral"
+episode = "2026-07-10"
+repo_url = "https://github.com/alibaba/page-agent"
+commit_sha = "000000000000000000000000000000000000000b"
+adapter = "node_ephemeral"
+os_matrix = ["linux", "macos", "windows"]
+required_env_keys = []
+declared_egress_domains = ["registry.npmjs.org"]
+budget_cap_usd = 0.10
+preflight_binaries = ["node", "npm"]
+notes = "Single-line JS web agent embed; egress/security audit test (placeholder SHA — pin live upstream commit before Lane B run)"

@@ -1,0 +1,15 @@
+schema_version = "1.0"
+id = "bradautomates/claude-video"
+name = "claude-video"
+category = "the-next-new-thing"
+subcategory = "agent_skill"
+episode = "2026-07-10"
+repo_url = "https://github.com/bradautomates/claude-video"
+commit_sha = "000000000000000000000000000000000000000d"
+adapter = "agent_skill"
+os_matrix = ["linux", "macos", "windows"]
+required_env_keys = ["ANTHROPIC_API_KEY"]
+declared_egress_domains = ["api.anthropic.com"]
+budget_cap_usd = 0.25
+preflight_binaries = ["yt-dlp", "ffmpeg", "whisper"]
+notes = "Skill combining yt-dlp, ffmpeg, and Whisper (placeholder SHA — pin live upstream commit before Lane B run)"

@@ -1,0 +1,15 @@
+schema_version = "1.0"
+id = "ogulcancelik/herdr"
+name = "herdr"
+category = "the-next-new-thing"
+subcategory = "native_guarded"
+episode = "2026-07-10"
+repo_url = "https://github.com/ogulcancelik/herdr"
+commit_sha = "000000000000000000000000000000000000000a"
+adapter = "native_guarded"
+os_matrix = ["linux", "macos"]
+required_env_keys = []
+declared_egress_domains = ["github.com"]
+budget_cap_usd = 0.00
+preflight_binaries = []
+notes = "Multi-agent terminal pane manager (placeholder SHA — pin live upstream commit before Lane B run)"

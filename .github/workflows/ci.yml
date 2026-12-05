@@ -1,0 +1,36 @@
+name: repoforge CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      run_dogfood_lane_b:
+        description: "Run Lane B budget-capped dogfood corpus verification"
+        required: false
+        default: "false"
+      max_budget_usd:
+        description: "Hard total USD cap for Lane B (max 2.00)"
+        required: false
+        default: "0.50"
+
+jobs:
+  lane-a-pr-gate:
+    name: Lane A (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Format check
+        run: cargo fmt --all -- --check
+      - name: Clippy (-D warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Workspace tests (zero live LLM spend)
+        run: cargo test --workspace

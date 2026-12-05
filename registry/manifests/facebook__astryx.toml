@@ -1,0 +1,15 @@
+schema_version = "1.0"
+id = "facebook/astryx"
+name = "astryx"
+category = "the-next-new-thing"
+subcategory = "node_ephemeral"
+episode = "2026-07-10"
+repo_url = "https://github.com/facebook/astryx"
+commit_sha = "0000000000000000000000000000000000000007"
+adapter = "node_ephemeral"
+os_matrix = ["linux", "macos", "windows"]
+required_env_keys = []
+declared_egress_domains = ["registry.npmjs.org"]
+budget_cap_usd = 0.00
+preflight_binaries = ["node", "npm"]
+notes = "Meta open-source React/agent-ready UI design system (placeholder SHA — pin live upstream commit before Lane B run)"

@@ -1,0 +1,15 @@
+schema_version = "1.0"
+id = "usestrix/strix"
+name = "strix"
+category = "the-next-new-thing"
+subcategory = "container"
+episode = "2026-07-10"
+repo_url = "https://github.com/usestrix/strix"
+commit_sha = "0000000000000000000000000000000000000003"
+adapter = "container"
+os_matrix = ["linux", "macos", "windows"]
+required_env_keys = ["OPENAI_API_KEY"]
+declared_egress_domains = ["api.openai.com", "github.com"]
+budget_cap_usd = 0.50
+preflight_binaries = []
+notes = "Agentic vulnerability scanner; Docker/Podman + hard budget cap (placeholder SHA — pin live upstream commit before Lane B run)"

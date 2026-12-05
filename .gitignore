@@ -1,0 +1,8 @@
+/target/
+/.4ndr0/
+**/*.rs.bk
+*.tmp
+*.bak
+.DS_Store
+__pycache__/
+*.pyc

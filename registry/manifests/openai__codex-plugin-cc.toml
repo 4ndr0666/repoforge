@@ -1,0 +1,15 @@
+schema_version = "1.0"
+id = "openai/codex-plugin-cc"
+name = "codex-plugin-cc"
+category = "the-next-new-thing"
+subcategory = "agent_skill"
+episode = "2026-07-10"
+repo_url = "https://github.com/openai/codex-plugin-cc"
+commit_sha = "0000000000000000000000000000000000000009"
+adapter = "agent_skill"
+os_matrix = ["linux", "macos", "windows"]
+required_env_keys = ["OPENAI_API_KEY"]
+declared_egress_domains = ["api.openai.com"]
+budget_cap_usd = 0.25
+preflight_binaries = []
+notes = "Codex second-opinion plugin inside Claude Code (placeholder SHA — pin live upstream commit before Lane B run)"

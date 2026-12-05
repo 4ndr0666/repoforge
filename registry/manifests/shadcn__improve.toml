@@ -1,0 +1,15 @@
+schema_version = "1.0"
+id = "shadcn/improve"
+name = "improve"
+category = "the-next-new-thing"
+subcategory = "agent_skill"
+episode = "2026-07-10"
+repo_url = "https://github.com/shadcn/improve"
+commit_sha = "0000000000000000000000000000000000000006"
+adapter = "agent_skill"
+os_matrix = ["linux", "macos", "windows"]
+required_env_keys = ["OPENAI_API_KEY"]
+declared_egress_domains = ["api.openai.com"]
+budget_cap_usd = 0.25
+preflight_binaries = []
+notes = "Codebase audit/planning skill delegating to cheaper models (placeholder SHA — pin live upstream commit before Lane B run)"

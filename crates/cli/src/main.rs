@@ -1,0 +1,160 @@
+//! repoforge CLI entry point.
+
+use clap::{Parser, Subcommand};
+use repoforge_adapters::execute_manifest;
+use repoforge_core::manifest::RepoManifest;
+use repoforge_core::sandbox::SandboxRun;
+use repoforge_core::verdict::HostOs;
+use std::fs;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "repoforge",
+    version,
+    about = "Cross-platform GitHub repo verifier & ephemeral sandbox runner"
+)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Commands,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Commands {
+    /// Inspect pre-flight disclosure for a manifest TOML file.
+    Preflight {
+        #[arg(long)]
+        manifest: PathBuf,
+    },
+    /// Execute a manifest inside an isolated ephemeral sandbox and emit a JSON scorecard.
+    Verify {
+        #[arg(long)]
+        manifest: PathBuf,
+        #[arg(long, default_value = ".repoforge-state")]
+        state_dir: PathBuf,
+        /// Explicitly acknowledge pre-flight permissions, egress domains, and budget cap.
+        #[arg(long)]
+        yes_accept_preflight: bool,
+    },
+    /// Sweep orphaned sandboxes and processes from prior crashed runs.
+    Gc {
+        #[arg(long, default_value = ".repoforge-state")]
+        state_dir: PathBuf,
+    },
+    /// Start the local 127.0.0.1 visual web UI.
+    Serve {
+        #[arg(long, default_value = "127.0.0.1:7878")]
+        bind: String,
+        #[arg(long, default_value = ".repoforge-state")]
+        state_dir: PathBuf,
+    },
+}
+
+pub async fn run_cli(cli: Cli) -> Result<String, String> {
+    match cli.command {
+        Commands::Preflight { manifest } => {
+            let raw = fs::read(&manifest).map_err(|e| format!("read manifest: {e}"))?;
+            let text = String::from_utf8(raw.clone()).map_err(|e| format!("utf8: {e}"))?;
+            let parsed = RepoManifest::parse_and_validate(&text).map_err(|e| e.to_string())?;
+            let disclosure = parsed.preflight_disclosure(&raw);
+            serde_json::to_string_pretty(&disclosure).map_err(|e| e.to_string())
+        }
+        Commands::Verify {
+            manifest,
+            state_dir,
+            yes_accept_preflight,
+        } => {
+            if !yes_accept_preflight {
+                return Err(
+                    "FAIL_PREFLIGHT: execution refused until pre-flight disclosure is accepted (--yes-accept-preflight)."
+                        .to_string(),
+                );
+            }
+            let raw = fs::read(&manifest).map_err(|e| format!("read manifest: {e}"))?;
+            let text = String::from_utf8(raw.clone()).map_err(|e| format!("utf8: {e}"))?;
+            let parsed = RepoManifest::parse_and_validate(&text).map_err(|e| e.to_string())?;
+            let card = execute_manifest(&parsed, &raw, &state_dir, HostOs::current()).await;
+            serde_json::to_string_pretty(&card).map_err(|e| e.to_string())
+        }
+        Commands::Gc { state_dir } => {
+            let report = SandboxRun::gc_orphans(&state_dir).map_err(|e| e.to_string())?;
+            serde_json::to_string_pretty(&report).map_err(|e| e.to_string())
+        }
+        Commands::Serve { bind, state_dir } => {
+            let listener = tokio::net::TcpListener::bind(&bind)
+                .await
+                .map_err(|e| format!("bind {bind}: {e}"))?;
+            let ui_state = repoforge_ui::UiState::load(vec![], state_dir);
+            axum::serve(listener, repoforge_ui::build_router(ui_state))
+                .await
+                .map_err(|e| format!("serve error: {e}"))?;
+            Ok("server stopped".to_string())
+        }
+    }
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match run_cli(cli).await {
+        Ok(out) => {
+            println!("{out}");
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn cli_refuses_verify_without_preflight_acceptance() {
+        let tmp = tempdir().unwrap();
+        let mpath = tmp.path().join("ref.toml");
+        fs::write(
+            &mpath,
+            r#"
+schema_version = "1.0"
+id = "asgeirtj/system_prompts_leaks"
+name = "system_prompts_leaks"
+category = "reference"
+subcategory = "prompts"
+episode = "2026-07-10"
+repo_url = "https://github.com/asgeirtj/system_prompts_leaks"
+commit_sha = "abcdef0123456789abcdef0123456789abcdef01"
+adapter = "reference_only"
+os_matrix = ["linux", "macos", "windows"]
+"#,
+        )
+        .unwrap();
+
+        let err = run_cli(Cli {
+            command: Commands::Verify {
+                manifest: mpath.clone(),
+                state_dir: tmp.path().join("state"),
+                yes_accept_preflight: false,
+            },
+        })
+        .await
+        .unwrap_err();
+        assert!(err.contains("FAIL_PREFLIGHT"));
+
+        let ok = run_cli(Cli {
+            command: Commands::Verify {
+                manifest: mpath,
+                state_dir: tmp.path().join("state"),
+                yes_accept_preflight: true,
+            },
+        })
+        .await
+        .unwrap();
+        assert!(ok.contains("\"verdict\": \"PASS\""));
+    }
+}

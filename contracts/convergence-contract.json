@@ -1,0 +1,95 @@
+{
+  "version": "1.0",
+  "project": "repoforge",
+  "acceptance_policy": "4ndr0neering v8.3.0 immutable convergence contract (WO-0 through WO-6); mandatory gates cannot be weakened or waived.",
+  "criteria": [
+    {
+      "id": "wo0_workspace_check",
+      "description": "Cargo workspace compiles cleanly across core, adapters, cli, and ui crates.",
+      "mandatory": true,
+      "gate": "functional",
+      "owner": "engineer",
+      "command": ["cargo", "check", "--workspace"],
+      "timeout_seconds": 300,
+      "source": "WO-0"
+    },
+    {
+      "id": "wo1_manifest_and_os_gate",
+      "description": "Manifest schema validation, commit_sha pinning, Ed25519 signature verification, and fail-closed UNSUPPORTED_OS gate pass.",
+      "mandatory": true,
+      "gate": "security",
+      "owner": "engineer",
+      "command": ["cargo", "test", "-p", "repoforge-core", "manifest"],
+      "timeout_seconds": 300,
+      "source": "WO-1"
+    },
+    {
+      "id": "wo2_sandbox_idempotency",
+      "description": "Ephemeral sandbox env_clear(), write-ahead journal, SIGKILL crash recovery (Run #1 killed -> Run #2 clean), and orphan GC pass with zero residual files/processes.",
+      "mandatory": true,
+      "gate": "reliability",
+      "owner": "engineer",
+      "command": ["cargo", "test", "-p", "repoforge-core", "sandbox"],
+      "timeout_seconds": 300,
+      "source": "WO-2"
+    },
+    {
+      "id": "wo2_proxy_enforcement",
+      "description": "Local HTTP forward proxy enforces declared_egress_domains (EGRESS_VIOLATION) and spend caps (BUDGET_EXCEEDED).",
+      "mandatory": true,
+      "gate": "security",
+      "owner": "engineer",
+      "command": ["cargo", "test", "-p", "repoforge-core", "proxy"],
+      "timeout_seconds": 300,
+      "source": "WO-2"
+    },
+    {
+      "id": "wo3_adapters_smoke_probes",
+      "description": "All 6 runtime adapters enforce preflight -> provision -> smoke_probe -> teardown and never conflate install exit 0 with product acceptance.",
+      "mandatory": true,
+      "gate": "integration",
+      "owner": "engineer",
+      "command": ["cargo", "test", "-p", "repoforge-adapters"],
+      "timeout_seconds": 300,
+      "source": "WO-3"
+    },
+    {
+      "id": "wo4_scorecards_schema",
+      "description": "Verification harness emits immutable JSON scorecards and Markdown/HTML Evidence Cards with AI-assisted verification disclosure.",
+      "mandatory": true,
+      "gate": "functional",
+      "owner": "engineer",
+      "command": ["cargo", "test", "-p", "repoforge-core", "scorecard"],
+      "timeout_seconds": 300,
+      "source": "WO-4"
+    },
+    {
+      "id": "wo5_cli_and_ui_http_origin",
+      "description": "CLI enforces pre-flight acknowledgement and localhost HTTP UI passes real HTTP-origin reload persistence test.",
+      "mandatory": true,
+      "gate": "persistence",
+      "owner": "engineer",
+      "command": ["cargo", "test", "-p", "repoforge-cli", "-p", "repoforge-ui"],
+      "timeout_seconds": 300,
+      "source": "WO-5"
+    },
+    {
+      "id": "wo6_dogfood_corpus_manifests",
+      "description": "All 13 July 10 episode manifests parse, verify signatures, and execute deterministic verification battery without defects.",
+      "mandatory": true,
+      "gate": "integration",
+      "owner": "engineer",
+      "command": ["cargo", "test", "--workspace"],
+      "timeout_seconds": 600,
+      "source": "WO-6"
+    },
+    {
+      "id": "wo6_operator_live_poc_approval",
+      "description": "Operator reviews PoC Evidence Dossier and explicitly authorizes any live paid-API scan or outreach to hi@thenextnewthing.ai.",
+      "mandatory": false,
+      "gate": "delivery",
+      "owner": "user",
+      "source": "WO-6"
+    }
+  ]
+}

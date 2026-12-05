@@ -1,0 +1,15 @@
+schema_version = "1.0"
+id = "MadsLorentzen/ai-job-search"
+name = "ai-job-search"
+category = "the-next-new-thing"
+subcategory = "agent_skill"
+episode = "2026-07-10"
+repo_url = "https://github.com/MadsLorentzen/ai-job-search"
+commit_sha = "0000000000000000000000000000000000000001"
+adapter = "agent_skill"
+os_matrix = ["linux", "macos", "windows"]
+required_env_keys = ["ANTHROPIC_API_KEY"]
+declared_egress_domains = ["api.anthropic.com"]
+budget_cap_usd = 0.25
+preflight_binaries = []
+notes = "Claude Code agent skill (placeholder SHA — pin live upstream commit before Lane B run)"

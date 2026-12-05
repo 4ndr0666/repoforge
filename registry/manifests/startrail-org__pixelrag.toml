@@ -1,0 +1,15 @@
+schema_version = "1.0"
+id = "StarTrail-org/PixelRAG"
+name = "PixelRAG"
+category = "the-next-new-thing"
+subcategory = "uv_python"
+episode = "2026-07-10"
+repo_url = "https://github.com/StarTrail-org/PixelRAG"
+commit_sha = "0000000000000000000000000000000000000005"
+adapter = "uv_python"
+os_matrix = ["linux", "macos", "windows"]
+required_env_keys = ["OPENAI_API_KEY"]
+declared_egress_domains = ["pypi.org", "api.openai.com"]
+budget_cap_usd = 0.25
+preflight_binaries = ["uv"]
+notes = "Visual web capture/RAG API + Python package (placeholder SHA — pin live upstream commit before Lane B run)"
