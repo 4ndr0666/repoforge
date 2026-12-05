@@ -8,12 +8,13 @@ use axum::response::Html;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use repoforge_adapters::execute_manifest;
+use repoforge_adapters::recipes::{DestroyReport, LiveTrySession, TrySessionInfo};
 use repoforge_core::manifest::{PreflightDisclosure, RepoManifest};
 use repoforge_core::sandbox::{GcReport, SandboxRun};
 use repoforge_core::scorecard::Scorecard;
 use repoforge_core::verdict::HostOs;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -33,6 +34,7 @@ pub struct UiState {
     pub state_dir: PathBuf,
     pub ack_file: PathBuf,
     pub acks: Arc<Mutex<BTreeSet<String>>>,
+    pub sessions: Arc<Mutex<BTreeMap<String, LiveTrySession>>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -48,6 +50,11 @@ pub struct AckResponse {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct VerifyRequest {
     pub manifest_id: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct StopSessionRequest {
+    pub session_id: String,
 }
 
 pub fn load_manifests_from_dir(dir: &Path) -> Vec<LoadedManifest> {
@@ -90,6 +97,7 @@ impl UiState {
             state_dir,
             ack_file,
             acks: Arc::new(Mutex::new(existing)),
+            sessions: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
 
@@ -113,6 +121,9 @@ pub fn build_router(state: UiState) -> Router {
         .route("/api/acknowledgements", get(list_acks))
         .route("/api/acknowledge", post(post_ack))
         .route("/api/verify", post(post_verify))
+        .route("/api/sessions", get(list_sessions))
+        .route("/api/try/start", post(post_try_start))
+        .route("/api/try/stop", post(post_try_stop))
         .route("/api/gc", post(post_gc))
         .with_state(state)
 }
@@ -184,6 +195,68 @@ async fn post_verify(
     Ok(Json(card))
 }
 
+async fn list_sessions(State(state): State<UiState>) -> Json<Vec<TrySessionInfo>> {
+    let guard = state.sessions.lock().expect("sessions lock");
+    Json(guard.values().map(|s| s.info.clone()).collect())
+}
+
+async fn post_try_start(
+    State(state): State<UiState>,
+    Json(req): Json<VerifyRequest>,
+) -> Result<Json<TrySessionInfo>, (StatusCode, String)> {
+    let acknowledged = {
+        let guard = state.acks.lock().expect("ack lock");
+        guard.contains(&req.manifest_id)
+    };
+    if !acknowledged {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "FAIL_PREFLIGHT: acknowledge pre-flight disclosure before starting Try session"
+                .to_string(),
+        ));
+    }
+
+    let Some(entry) = state
+        .manifests
+        .iter()
+        .find(|m| m.manifest.id == req.manifest_id)
+    else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            format!("manifest '{}' not found", req.manifest_id),
+        ));
+    };
+
+    let session = LiveTrySession::start(&entry.manifest, &state.state_dir, HostOs::current())
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let info = session.info.clone();
+    state
+        .sessions
+        .lock()
+        .expect("sessions lock")
+        .insert(info.session_id.clone(), session);
+    Ok(Json(info))
+}
+
+async fn post_try_stop(
+    State(state): State<UiState>,
+    Json(req): Json<StopSessionRequest>,
+) -> Result<Json<DestroyReport>, (StatusCode, String)> {
+    let session = state
+        .sessions
+        .lock()
+        .expect("sessions lock")
+        .remove(&req.session_id);
+    let Some(live) = session else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            format!("session '{}' not found", req.session_id),
+        ));
+    };
+    Ok(Json(live.destroy()))
+}
+
 async fn post_gc(State(state): State<UiState>) -> Result<Json<GcReport>, (StatusCode, String)> {
     SandboxRun::gc_orphans(&state.state_dir)
         .map(Json)
@@ -199,16 +272,12 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
 <style>
   :root {
     --plate-bg: #0b0f14;
-    --plate-mid: #10161d;
     --trench-bg: #070a0e;
     --trench-cold: #0c1015;
-    --seam: rgba(255, 255, 255, 0.045);
     --cut-glint: rgba(180, 210, 225, 0.09);
     --cut-shadow: rgba(0, 0, 0, 0.88);
     --accent-cyan: #15FFFF;
-    --cyan-soft: rgba(21, 255, 255, 0.14);
     --cyan-edge: rgba(21, 255, 255, 0.55);
-    --cyan-dim: rgba(21, 255, 255, 0.22);
     --cold-border: #232a32;
     --cold-text: #59636e;
     --cold-muted: #3c444d;
@@ -230,7 +299,6 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
     margin: 0;
     min-height: 100vh;
     background-color: var(--plate-bg);
-    /* Brushed dark metallic plating + subtle etched circuit grid */
     background-image:
       repeating-linear-gradient(
         0deg,
@@ -249,381 +317,156 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
     line-height: 1.5;
   }
 
-  /* Flush chassis plate */
-  .chassis {
-    max-width: 1280px;
-    margin: 0 auto;
-    padding: 20px 24px 36px;
-  }
+  .chassis { max-width: 1280px; margin: 0 auto; padding: 20px 24px 36px; }
 
-  /* Top etched header bar — strictly flush, debossed seams */
   .header-plate {
-    position: relative;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    padding: 14px 20px;
-    margin-bottom: 20px;
-    background: var(--trench-bg);
-    border: 1px solid var(--cold-border);
-    box-shadow:
-      inset 0 2px 6px var(--cut-shadow),
-      inset 0 -1px 0 var(--cut-glint);
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    padding: 14px 20px; margin-bottom: 20px;
+    background: var(--trench-bg); border: 1px solid var(--cold-border);
+    box-shadow: inset 0 2px 6px var(--cut-shadow), inset 0 -1px 0 var(--cut-glint);
     clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 14px 100%, 0 calc(100% - 14px));
   }
 
-  .brand {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-  }
+  .brand { display: flex; align-items: center; gap: 14px; }
 
   .glyph-well {
-    width: 48px;
-    height: 48px;
-    display: grid;
-    place-items: center;
-    background: #05080b;
-    border: 1px solid rgba(21, 255, 255, 0.35);
-    box-shadow:
-      inset 0 2px 8px rgba(0, 0, 0, 0.95),
-      inset 0 0 12px rgba(21, 255, 255, 0.18);
+    width: 48px; height: 48px; display: grid; place-items: center;
+    background: #05080b; border: 1px solid rgba(21, 255, 255, 0.35);
+    box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.95), inset 0 0 12px rgba(21, 255, 255, 0.18);
     clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px));
   }
 
-  .glyph-svg {
-    width: 38px;
-    height: 38px;
-    filter: drop-shadow(0 0 3px rgba(21, 255, 255, 0.55));
-  }
-
-  .glyph-ring-1 {
-    transform-origin: 64px 64px;
-    animation: slow-spin 28s linear infinite;
-  }
-  .glyph-ring-2 {
-    transform-origin: 64px 64px;
-    animation: slow-spin 18s linear infinite reverse;
-  }
-  @keyframes slow-spin {
-    from { transform: rotate(0deg); }
-    to { transform: rotate(360deg); }
-  }
+  .glyph-svg { width: 38px; height: 38px; filter: drop-shadow(0 0 3px rgba(21, 255, 255, 0.55)); }
+  .glyph-ring-1 { transform-origin: 64px 64px; animation: slow-spin 28s linear infinite; }
+  .glyph-ring-2 { transform-origin: 64px 64px; animation: slow-spin 18s linear infinite reverse; }
+  @keyframes slow-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 
   .brand-title {
-    font-family: var(--font-display);
-    font-size: 18px;
-    font-weight: 700;
-    letter-spacing: 0.18em;
-    color: var(--accent-cyan);
-    text-shadow: 0 0 6px rgba(21, 255, 255, 0.35);
-    margin: 0;
+    font-family: var(--font-display); font-size: 18px; font-weight: 700;
+    letter-spacing: 0.18em; color: var(--accent-cyan);
+    text-shadow: 0 0 6px rgba(21, 255, 255, 0.35); margin: 0;
   }
-
-  .brand-sub {
-    font-size: 11px;
-    letter-spacing: 0.08em;
-    color: var(--cold-text);
-    margin-top: 2px;
-  }
-
-  .header-actions {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-  }
+  .brand-sub { font-size: 11px; letter-spacing: 0.08em; color: var(--cold-text); margin-top: 2px; }
+  .header-actions { display: flex; align-items: center; gap: 10px; }
 
   .telemetry-chip {
-    padding: 5px 10px;
-    background: var(--trench-cold);
-    border: 1px solid var(--cold-border);
-    box-shadow: inset 0 1px 4px var(--cut-shadow);
-    font-size: 11px;
-    color: var(--cold-text);
-    letter-spacing: 0.06em;
+    padding: 5px 10px; background: var(--trench-cold); border: 1px solid var(--cold-border);
+    box-shadow: inset 0 1px 4px var(--cut-shadow); font-size: 11px; color: var(--cold-text);
   }
-  .telemetry-chip strong {
-    color: var(--accent-cyan);
-    font-weight: 600;
-  }
+  .telemetry-chip strong { color: var(--accent-cyan); font-weight: 600; }
 
-  /* Two-column flush workstation layout */
-  .workstation {
-    display: grid;
-    grid-template-columns: 1.15fr 0.85fr;
-    gap: 18px;
-    align-items: start;
-  }
-
-  @media (max-width: 960px) {
-    .workstation { grid-template-columns: 1fr; }
-  }
+  .workstation { display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 18px; align-items: start; }
+  @media (max-width: 960px) { .workstation { grid-template-columns: 1fr; } }
 
   .panel-label {
-    font-size: 11px;
-    letter-spacing: 0.22em;
-    text-transform: uppercase;
-    color: var(--cold-muted);
-    margin: 0 0 10px 2px;
-    display: flex;
-    justify-content: space-between;
+    font-size: 11px; letter-spacing: 0.22em; text-transform: uppercase;
+    color: var(--cold-muted); margin: 0 0 10px 2px; display: flex; justify-content: space-between;
   }
 
-  /* Cold / Deactivated Repo Trench Cards (strictly charcoal-gray when inactive) */
-  .repo-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
-    gap: 10px;
-  }
+  .repo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(265px, 1fr)); gap: 10px; }
 
   .repo-slot {
-    position: relative;
-    cursor: pointer;
-    padding: 12px 14px;
-    background: var(--trench-cold);
-    border: 1px solid var(--cold-border);
-    box-shadow:
-      inset 0 2px 6px rgba(0, 0, 0, 0.9),
-      inset 0 -1px 0 rgba(255, 255, 255, 0.035);
+    position: relative; cursor: pointer; padding: 12px 14px;
+    background: var(--trench-cold); border: 1px solid var(--cold-border);
+    box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.9), inset 0 -1px 0 rgba(255, 255, 255, 0.035);
     clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px));
-    color: var(--cold-text);
-    user-select: none;
+    color: var(--cold-text); user-select: none;
   }
+  .repo-slot::before { content: ""; position: absolute; top: 0; left: 0; right: 10px; height: 1px; background: #1b222a; }
+  .repo-slot:hover { border-color: #36424f; color: #828f9c; }
 
-  /* Subtle recessed etched trench line along top */
-  .repo-slot::before {
-    content: "";
-    position: absolute;
-    top: 0;
-    left: 0;
-    right: 10px;
-    height: 1px;
-    background: #1b222a;
-  }
-
-  .repo-slot:hover {
-    border-color: #36424f;
-    color: #828f9c;
-  }
-
-  /* SINGLE ENERGIZED ACTIVE ITEM — deep recessed #15FFFF filament glow */
   .repo-slot.active {
-    background: #060b10;
-    border-color: var(--cyan-edge);
-    box-shadow:
-      inset 0 2px 10px rgba(0, 0, 0, 0.95),
-      inset 0 0 14px rgba(21, 255, 255, 0.16),
-      inset 0 1px 0 rgba(21, 255, 255, 0.45);
+    background: #060b10; border-color: var(--cyan-edge);
+    box-shadow: inset 0 2px 10px rgba(0, 0, 0, 0.95), inset 0 0 14px rgba(21, 255, 255, 0.16), inset 0 1px 0 rgba(21, 255, 255, 0.45);
     color: #b7d7de;
   }
+  .repo-slot.active::before { background: var(--accent-cyan); box-shadow: 0 0 6px var(--accent-cyan); }
 
-  .repo-slot.active::before {
-    background: var(--accent-cyan);
-    box-shadow: 0 0 6px var(--accent-cyan);
-  }
+  .repo-id { font-size: 13px; font-weight: 700; color: #6a7581; margin-bottom: 6px; word-break: break-word; }
+  .repo-slot.active .repo-id { color: var(--accent-cyan); text-shadow: 0 0 5px rgba(21, 255, 255, 0.4); }
 
-  .repo-id {
-    font-size: 13px;
-    font-weight: 700;
-    letter-spacing: 0.03em;
-    color: #6a7581;
-    margin-bottom: 6px;
-    word-break: break-word;
-  }
-
-  .repo-slot.active .repo-id {
-    color: var(--accent-cyan);
-    text-shadow: 0 0 5px rgba(21, 255, 255, 0.4);
-  }
-
-  .capsule-row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 5px;
-    margin-bottom: 6px;
-  }
-
-  /* Low-profile chamfered capsules — cold by default, recessed cyan only on active */
+  .capsule-row { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 6px; }
   .capsule {
-    font-size: 10px;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    padding: 2px 6px;
-    background: #080b0f;
-    border: 1px solid #1d242c;
-    color: #4f5963;
+    font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; padding: 2px 6px;
+    background: #080b0f; border: 1px solid #1d242c; color: #4f5963;
     clip-path: polygon(0 0, calc(100% - 4px) 0, 100% 4px, 100% 100%, 4px 100%, 0 calc(100% - 4px));
   }
+  .repo-slot.active .capsule { border-color: rgba(21, 255, 255, 0.32); color: #8fe8ee; box-shadow: inset 0 0 6px rgba(21, 255, 255, 0.12); }
 
-  .repo-slot.active .capsule {
-    border-color: rgba(21, 255, 255, 0.32);
-    color: #8fe8ee;
-    box-shadow: inset 0 0 6px rgba(21, 255, 255, 0.12);
-  }
+  .repo-meta-line { font-size: 11px; color: #414a54; }
+  .repo-slot.active .repo-meta-line { color: #7ea3ac; }
 
-  .repo-meta-line {
-    font-size: 11px;
-    color: #414a54;
-  }
-  .repo-slot.active .repo-meta-line {
-    color: #7ea3ac;
-  }
-
-  /* Right-hand Recessed Inspector & Console Plate */
   .inspector-plate {
-    position: sticky;
-    top: 18px;
-    padding: 18px;
-    background: var(--trench-bg);
-    border: 1px solid var(--cold-border);
-    box-shadow:
-      inset 0 3px 10px rgba(0, 0, 0, 0.95),
-      inset 0 -1px 0 var(--cut-glint);
+    position: sticky; top: 18px; padding: 18px;
+    background: var(--trench-bg); border: 1px solid var(--cold-border);
+    box-shadow: inset 0 3px 10px rgba(0, 0, 0, 0.95), inset 0 -1px 0 var(--cut-glint);
     clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 14px 100%, 0 calc(100% - 14px));
   }
-
   .inspector-plate.energized {
     border-color: rgba(21, 255, 255, 0.35);
-    box-shadow:
-      inset 0 3px 12px rgba(0, 0, 0, 0.95),
-      inset 0 0 18px rgba(21, 255, 255, 0.08);
+    box-shadow: inset 0 3px 12px rgba(0, 0, 0, 0.95), inset 0 0 18px rgba(21, 255, 255, 0.08);
   }
 
-  .insp-title {
-    font-family: var(--font-display);
-    font-size: 15px;
-    font-weight: 700;
-    letter-spacing: 0.1em;
-    color: var(--accent-cyan);
-    margin: 0 0 12px;
-  }
+  .insp-title { font-family: var(--font-display); font-size: 15px; font-weight: 700; letter-spacing: 0.1em; color: var(--accent-cyan); margin: 0 0 12px; }
 
-  .kv-table {
-    width: 100%;
-    border-collapse: collapse;
-    margin-bottom: 16px;
-    font-size: 12px;
-  }
+  .kv-table { width: 100%; border-collapse: collapse; margin-bottom: 14px; font-size: 12px; }
+  .kv-table tr { border-bottom: 1px solid rgba(255, 255, 255, 0.04); }
+  .kv-table td { padding: 5px 4px; vertical-align: top; }
+  .kv-table td:first-child { color: #525d68; text-transform: uppercase; font-size: 10px; letter-spacing: 0.12em; width: 125px; }
+  .kv-table td:last-child { color: #b7c4ce; word-break: break-all; }
 
-  .kv-table tr {
-    border-bottom: 1px solid rgba(255, 255, 255, 0.04);
-  }
+  .action-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 
-  .kv-table td {
-    padding: 6px 4px;
-    vertical-align: top;
-  }
-
-  .kv-table td:first-child {
-    color: #525d68;
-    text-transform: uppercase;
-    font-size: 10px;
-    letter-spacing: 0.12em;
-    width: 130px;
-  }
-
-  .kv-table td:last-child {
-    color: #b7c4ce;
-    word-break: break-all;
-  }
-
-  /* Chamfered button modeled directly on 4ndr0666_btn.png */
   .btn-chamfer {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    padding: 10px 20px;
-    background: rgba(8, 22, 29, 0.85);
-    color: var(--accent-cyan);
-    font-family: var(--font-mono);
-    font-size: 12px;
-    font-weight: 700;
-    letter-spacing: 0.16em;
-    text-transform: uppercase;
-    border: 1px solid var(--accent-cyan);
-    box-shadow:
-      inset 0 2px 8px rgba(0, 0, 0, 0.85),
-      inset 0 0 12px rgba(21, 255, 255, 0.18);
-    clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 12px 100%, 0 calc(100% - 12px));
-    cursor: pointer;
-    width: 100%;
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    padding: 10px 14px; background: rgba(8, 22, 29, 0.85); color: var(--accent-cyan);
+    font-family: var(--font-mono); font-size: 11px; font-weight: 700; letter-spacing: 0.12em;
+    text-transform: uppercase; border: 1px solid var(--accent-cyan);
+    box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.85), inset 0 0 12px rgba(21, 255, 255, 0.18);
+    clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px));
+    cursor: pointer; width: 100%;
   }
-
   .btn-chamfer:hover:not(:disabled) {
     background: rgba(21, 255, 255, 0.14);
-    box-shadow:
-      inset 0 0 18px rgba(21, 255, 255, 0.34),
-      inset 0 1px 0 rgba(21, 255, 255, 0.8);
+    box-shadow: inset 0 0 18px rgba(21, 255, 255, 0.34), inset 0 1px 0 rgba(21, 255, 255, 0.8);
     color: #e6ffff;
   }
+  .btn-chamfer:disabled { opacity: 0.38; cursor: not-allowed; }
 
-  .btn-chamfer:disabled {
-    opacity: 0.4;
-    cursor: wait;
+  .btn-try {
+    border-color: rgba(34, 229, 168, 0.7); color: var(--ok-green);
+    background: rgba(6, 24, 19, 0.85);
+    box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.85), inset 0 0 10px rgba(34, 229, 168, 0.15);
   }
+  .btn-try:hover:not(:disabled) { background: rgba(34, 229, 168, 0.16); color: #eafff7; }
 
   .btn-destructive {
-    width: auto;
-    padding: 6px 12px;
-    font-size: 11px;
-    background: rgba(24, 6, 14, 0.85);
-    color: var(--alert-red);
+    width: auto; padding: 6px 12px; font-size: 11px;
+    background: rgba(24, 6, 14, 0.85); color: var(--alert-red);
     border-color: rgba(255, 0, 85, 0.65);
-    box-shadow:
-      inset 0 2px 6px rgba(0, 0, 0, 0.9),
-      inset 0 0 8px rgba(255, 0, 85, 0.14);
+    box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.9), inset 0 0 8px rgba(255, 0, 85, 0.14);
   }
+  .btn-destructive:hover:not(:disabled) { background: rgba(255, 0, 85, 0.18); color: #ffffff; }
 
-  .btn-destructive:hover:not(:disabled) {
-    background: rgba(255, 0, 85, 0.18);
-    box-shadow: inset 0 0 14px rgba(255, 0, 85, 0.35);
-    color: #ffffff;
-  }
-
-  /* Recessed Evidence Card Console Well */
   .console-well {
-    margin-top: 14px;
-    padding: 12px 14px;
-    background: #04070a;
-    border: 1px solid #1a2129;
-    box-shadow: inset 0 3px 10px rgba(0, 0, 0, 0.95);
-    font-size: 12px;
-    white-space: pre-wrap;
-    color: #7c8996;
-    min-height: 110px;
+    margin-top: 14px; padding: 12px 14px; background: #04070a;
+    border: 1px solid #1a2129; box-shadow: inset 0 3px 10px rgba(0, 0, 0, 0.95);
+    font-size: 12px; white-space: pre-wrap; color: #7c8996; min-height: 115px;
   }
+  .console-well.PASS { border-color: rgba(34, 229, 168, 0.5); color: var(--ok-green); }
+  .console-well.UNSUPPORTED_OS, .console-well.FAIL_PREFLIGHT { border-color: rgba(229, 169, 34, 0.5); color: var(--warn-amber); }
+  .console-well.FAIL_INSTALL, .console-well.FAIL_SMOKE_PROBE, .console-well.FAIL_TEARDOWN,
+  .console-well.EGRESS_VIOLATION, .console-well.BUDGET_EXCEEDED { border-color: rgba(255, 0, 85, 0.55); color: var(--alert-red); }
 
-  .console-well.PASS {
-    border-color: rgba(34, 229, 168, 0.5);
-    box-shadow: inset 0 3px 10px rgba(0, 0, 0, 0.95), inset 0 0 14px rgba(34, 229, 168, 0.12);
-    color: var(--ok-green);
+  .sessions-box { margin-top: 16px; border-top: 1px solid #1a2129; padding-top: 12px; }
+  .session-item {
+    padding: 10px; margin-top: 8px; background: #05090d; border: 1px solid rgba(34, 229, 168, 0.35);
+    font-size: 11px; color: #b7d7de;
   }
-
-  .console-well.UNSUPPORTED_OS,
-  .console-well.FAIL_PREFLIGHT {
-    border-color: rgba(229, 169, 34, 0.5);
-    box-shadow: inset 0 3px 10px rgba(0, 0, 0, 0.95), inset 0 0 14px rgba(229, 169, 34, 0.1);
-    color: var(--warn-amber);
+  .session-cmd {
+    margin: 6px 0; padding: 6px; background: #020406; border: 1px solid #162029;
+    color: var(--accent-cyan); word-break: break-all; font-size: 10px;
   }
-
-  .console-well.FAIL_INSTALL,
-  .console-well.FAIL_SMOKE_PROBE,
-  .console-well.FAIL_TEARDOWN,
-  .console-well.EGRESS_VIOLATION,
-  .console-well.BUDGET_EXCEEDED {
-    border-color: rgba(255, 0, 85, 0.55);
-    box-shadow: inset 0 3px 10px rgba(0, 0, 0, 0.95), inset 0 0 14px rgba(255, 0, 85, 0.12);
-    color: var(--alert-red);
-  }
-
-  /* Custom minimal scrollbar */
-  ::-webkit-scrollbar { width: 6px; height: 6px; }
-  ::-webkit-scrollbar-track { background: #05080b; }
-  ::-webkit-scrollbar-thumb { background: #1c2630; }
-  ::-webkit-scrollbar-thumb:hover { background: var(--accent-cyan); }
 </style>
 </head>
 <body>
@@ -640,12 +483,12 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
         </div>
         <div>
           <h1 class="brand-title">REPOFORGE</h1>
-          <div class="brand-sub">EPHEMERAL SANDBOX &amp; REPRODUCIBLE EVIDENCE HARNESS · 127.0.0.1</div>
+          <div class="brand-sub">SANDBOX TRY ORCHESTRATOR &amp; 5-DIMENSION EVIDENCE HARNESS · 127.0.0.1</div>
         </div>
       </div>
       <div class="header-actions">
         <div class="telemetry-chip">MANIFESTS: <strong id="manifest-count">0</strong></div>
-        <div class="telemetry-chip">ISOLATION: <strong>ENV_CLEAR + PROXY</strong></div>
+        <div class="telemetry-chip">LIVE SESSIONS: <strong id="session-count">0</strong></div>
         <button id="gc-btn" class="btn-chamfer btn-destructive" type="button">GC ORPHANS</button>
       </div>
     </header>
@@ -660,15 +503,22 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
       </section>
 
       <aside id="inspector" class="inspector-plate">
-        <div class="panel-label"><span>02 // PRE-FLIGHT DISCLOSURE &amp; EVIDENCE CONSOLE</span></div>
+        <div class="panel-label"><span>02 // PRE-FLIGHT DISCLOSURE, TRY &amp; EVIDENCE CONSOLE</span></div>
         <h2 id="insp-title" class="insp-title">SELECT A REPOSITORY SLOT</h2>
         <table class="kv-table" id="kv-table">
           <tbody>
-            <tr><td>Status</td><td>All slots cold. Click any debossed slot to inspect permissions, pinned commit SHA, and egress allowlist.</td></tr>
+            <tr><td>Status</td><td>All slots cold. Click any debossed slot to inspect permissions, run a 5-dimension Scorecard Verify, or launch a persistent isolated Try Session.</td></tr>
           </tbody>
         </table>
-        <button id="run-btn" class="btn-chamfer" type="button" disabled>ACKNOWLEDGE PRE-FLIGHT &amp; VERIFY</button>
+        <div class="action-pair">
+          <button id="run-btn" class="btn-chamfer" type="button" disabled>VERIFY (SCORECARD)</button>
+          <button id="try-btn" class="btn-chamfer btn-try" type="button" disabled>START TRY SESSION</button>
+        </div>
         <div id="console-well" class="console-well">Awaiting operator target selection...</div>
+        <div class="sessions-box">
+          <div class="panel-label"><span>03 // ACTIVE ISOLATED TRY SESSIONS</span></div>
+          <div id="sessions-list" style="font-size:11px;color:#414a54;">No active Try sessions.</div>
+        </div>
       </aside>
     </div>
   </div>
@@ -680,12 +530,15 @@ let ACTIVE_ID = null;
 
 const gridEl = document.getElementById('repo-grid');
 const countEl = document.getElementById('manifest-count');
+const sessionCountEl = document.getElementById('session-count');
 const activeIndEl = document.getElementById('active-indicator');
 const inspEl = document.getElementById('inspector');
 const inspTitleEl = document.getElementById('insp-title');
 const kvBodyEl = document.querySelector('#kv-table tbody');
 const runBtnEl = document.getElementById('run-btn');
+const tryBtnEl = document.getElementById('try-btn');
 const consoleEl = document.getElementById('console-well');
+const sessionsListEl = document.getElementById('sessions-list');
 const gcBtnEl = document.getElementById('gc-btn');
 
 function renderGrid() {
@@ -724,53 +577,124 @@ function selectManifest(id) {
     <tr><td>Env Keys</td><td>${(m.required_env_keys || []).join(', ') || 'none'}</td></tr>
     <tr><td>Preflight Bins</td><td>${(m.preflight_binaries || []).join(', ') || 'none'}</td></tr>
     <tr><td>Budget Cap</td><td>$${Number(m.budget_cap_usd).toFixed(2)} USD</td></tr>
-    <tr><td>Manifest SHA</td><td>${m.manifest_sha256.slice(0, 24)}...</td></tr>
   `;
   runBtnEl.disabled = false;
-  runBtnEl.textContent = ACKS.has(id) ? 'RUN ISOLATED VERIFICATION' : 'ACKNOWLEDGE PRE-FLIGHT & VERIFY';
+  tryBtnEl.disabled = false;
   consoleEl.className = 'console-well';
-  consoleEl.textContent = 'Ready. Execution uses env_clear(), ephemeral HOME/XDG, local egress proxy, independent smoke probe, and deterministic teardown.';
+  consoleEl.textContent = 'Ready. Choose VERIFY (automated scorecard + immediate teardown) or START TRY SESSION (keeps isolated sandbox live until you click DESTROY).';
+}
+
+async function ackActive(id) {
+  await fetch('/api/acknowledge', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ manifest_id: id })
+  });
+  ACKS.add(id);
+  renderGrid();
 }
 
 runBtnEl.addEventListener('click', async () => {
   if (!ACTIVE_ID) return;
   const targetId = ACTIVE_ID;
-  runBtnEl.disabled = true;
+  runBtnEl.disabled = true; tryBtnEl.disabled = true;
   consoleEl.className = 'console-well';
-  consoleEl.textContent = `[RUNNING] Provisioning isolated sandbox & egress proxy for ${targetId}...`;
+  consoleEl.textContent = `[VERIFY] Provisioning isolated sandbox & egress proxy for ${targetId}...`;
   try {
-    await fetch('/api/acknowledge', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ manifest_id: targetId })
-    });
-    ACKS.add(targetId);
-    renderGrid();
-
+    await ackActive(targetId);
     const res = await fetch('/api/verify', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ manifest_id: targetId })
     });
-    const data = await res.json();
-    consoleEl.className = 'console-well ' + (data.verdict || '');
+    const d = await res.json();
+    const r = d.rubric || {};
+    consoleEl.className = 'console-well ' + (d.verdict || '');
     consoleEl.textContent =
-      `VERDICT         : ${data.verdict}\n` +
-      `COMMIT SHA      : ${data.repo_commit_sha}\n` +
-      `COLD SETUP      : ${data.cold_setup_ms} ms\n` +
-      `OBSERVED EGRESS : ${(data.observed_egress_domains || []).join(', ') || 'none'}\n` +
-      `VIOLATIONS      : ${(data.egress_violations || []).join(', ') || 'none'}\n` +
-      `MEASURED SPEND  : $${Number(data.measured_token_spend_usd || 0).toFixed(4)}\n` +
-      `TEARDOWN CLEAN  : ${data.teardown_diff_clean}\n` +
-      `SUMMARY         : ${data.summary}`;
-    runBtnEl.textContent = 'RE-RUN VERIFICATION';
+      `VERDICT         : ${d.verdict}   |   GRADE: ${r.grade || '?'} (${r.total ?? 0}/100)\n` +
+      `RUBRIC          : Setup ${r.setup_friction}/25 · OS ${r.cross_platform_parity}/20 · Egress ${r.egress_hygiene}/25 · Cost ${r.cost_transparency}/15 · Teardown ${r.clean_teardown}/15\n` +
+      `COLD SETUP      : ${d.cold_setup_ms} ms   |   TEARDOWN CLEAN: ${d.teardown_diff_clean}\n` +
+      `OBSERVED EGRESS : ${(d.observed_egress_domains || []).join(', ') || 'none'}\n` +
+      `VIOLATIONS      : ${(d.egress_violations || []).join(', ') || 'none'}\n` +
+      `SUMMARY         : ${d.summary}`;
   } catch (e) {
     consoleEl.className = 'console-well FAIL_INSTALL';
-    consoleEl.textContent = 'Execution error: ' + e;
+    consoleEl.textContent = 'Verify error: ' + e;
   } finally {
-    runBtnEl.disabled = false;
+    runBtnEl.disabled = false; tryBtnEl.disabled = false;
   }
 });
+
+tryBtnEl.addEventListener('click', async () => {
+  if (!ACTIVE_ID) return;
+  const targetId = ACTIVE_ID;
+  runBtnEl.disabled = true; tryBtnEl.disabled = true;
+  consoleEl.className = 'console-well';
+  consoleEl.textContent = `[TRY] Provisioning persistent isolated sandbox for ${targetId}...`;
+  try {
+    await ackActive(targetId);
+    const res = await fetch('/api/try/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ manifest_id: targetId })
+    });
+    if (!res.ok) {
+      const msg = await res.text();
+      consoleEl.className = 'console-well FAIL_PREFLIGHT';
+      consoleEl.textContent = msg;
+    } else {
+      const info = await res.json();
+      consoleEl.className = 'console-well PASS';
+      consoleEl.textContent =
+        `[TRY SESSION LIVE]\n` +
+        `SESSION ID : ${info.session_id}\n` +
+        `WORK DIR   : ${info.work_dir}\n` +
+        `PROXY URL  : ${info.proxy_url}\n` +
+        `Paste the isolated shell command below into a terminal to test safely. Click DESTROY SESSION when finished.`;
+      await refreshSessions();
+    }
+  } catch (e) {
+    consoleEl.className = 'console-well FAIL_INSTALL';
+    consoleEl.textContent = 'Try error: ' + e;
+  } finally {
+    runBtnEl.disabled = false; tryBtnEl.disabled = false;
+  }
+});
+
+async function refreshSessions() {
+  const list = await fetch('/api/sessions').then(r => r.json());
+  sessionCountEl.textContent = String(list.length);
+  if (!list.length) {
+    sessionsListEl.textContent = 'No active Try sessions.';
+    return;
+  }
+  sessionsListEl.innerHTML = '';
+  for (const s of list) {
+    const div = document.createElement('div');
+    div.className = 'session-item';
+    div.innerHTML = `
+      <div><strong>${s.manifest_id}</strong> (${s.adapter}) · proxy <code>${s.proxy_url}</code></div>
+      <div class="session-cmd">${s.isolated_shell_cmd}</div>
+      <button class="btn-chamfer btn-destructive" type="button">DESTROY SESSION</button>
+    `;
+    div.querySelector('button').addEventListener('click', async () => {
+      const res = await fetch('/api/try/stop', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: s.session_id })
+      });
+      const rep = await res.json();
+      consoleEl.className = 'console-well ' + (rep.teardown_diff_clean ? 'PASS' : 'FAIL_TEARDOWN');
+      consoleEl.textContent =
+        `[SESSION DESTROYED: ${rep.manifest_id}]\n` +
+        `TEARDOWN CLEAN  : ${rep.teardown_diff_clean}\n` +
+        `OBSERVED EGRESS : ${(rep.observed_egress_domains || []).join(', ') || 'none'}\n` +
+        `VIOLATIONS      : ${(rep.egress_violations || []).join(', ') || 'none'}`;
+      await refreshSessions();
+    });
+    sessionsListEl.appendChild(div);
+  }
+}
 
 gcBtnEl.addEventListener('click', async () => {
   gcBtnEl.disabled = true;
@@ -783,12 +707,7 @@ gcBtnEl.addEventListener('click', async () => {
       `Journals swept  : ${data.journals_swept}\n` +
       `PIDs terminated : ${data.pids_terminated}\n` +
       `Dirs removed    : ${data.dirs_removed}`;
-  } catch (e) {
-    consoleEl.className = 'console-well FAIL_TEARDOWN';
-    consoleEl.textContent = 'GC error: ' + e;
-  } finally {
-    gcBtnEl.disabled = false;
-  }
+  } finally { gcBtnEl.disabled = false; }
 });
 
 async function init() {
@@ -800,6 +719,7 @@ async function init() {
   ACKS = new Set(ackRes.acknowledged || []);
   countEl.textContent = String(MANIFESTS.length);
   renderGrid();
+  await refreshSessions();
 }
 init();
 </script>

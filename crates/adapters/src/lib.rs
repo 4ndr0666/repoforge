@@ -1,13 +1,16 @@
 //! repoforge-adapters: pluggable runtime adapters with strict
-//! preflight -> provision -> smoke_probe -> teardown lifecycle.
+//! preflight -> provision -> smoke_probe -> teardown lifecycle + interactive TrySession recipes.
+
+pub mod recipes;
 
 use chrono::Utc;
 use repoforge_core::manifest::{sha256_hex, RepoManifest};
 use repoforge_core::proxy::{EgressBudgetProxy, ProxyPolicy};
 use repoforge_core::sandbox::SandboxRun;
-use repoforge_core::scorecard::{Scorecard, AI_DISCLOSURE_FOOTER, SCORECARD_SCHEMA_VERSION};
+use repoforge_core::scorecard::{
+    ScoreBreakdown, Scorecard, AI_DISCLOSURE_FOOTER, SCORECARD_SCHEMA_VERSION,
+};
 use repoforge_core::verdict::{AdapterKind, HostOs, Verdict};
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
 
@@ -67,34 +70,48 @@ pub async fn execute_manifest(
     let manifest_sha = sha256_hex(raw_manifest_bytes);
 
     let make_card = |verdict: Verdict,
+                     missing_prereqs: usize,
                      observed: Vec<String>,
                      violations: Vec<String>,
                      spend: f64,
                      teardown_clean: bool,
-                     summary: String| Scorecard {
-        schema_version: SCORECARD_SCHEMA_VERSION.to_string(),
-        manifest_id: manifest.id.clone(),
-        manifest_sha256: manifest_sha.clone(),
-        repo_commit_sha: manifest.commit_sha.clone(),
-        host_os_arch: HostOs::os_arch_string(),
-        verdict,
-        cold_setup_ms: started.elapsed().as_millis() as u64,
-        peak_rss_bytes: 0,
-        peak_disk_bytes: 0,
-        declared_egress_domains: manifest.declared_egress_domains.clone(),
-        observed_egress_domains: observed,
-        egress_violations: violations,
-        measured_token_spend_usd: spend,
-        teardown_diff_clean: teardown_clean,
-        timestamp_utc: Utc::now(),
-        summary,
-        disclosure: AI_DISCLOSURE_FOOTER.to_string(),
+                     summary: String| {
+        let cold_setup_ms = started.elapsed().as_millis() as u64;
+        let rubric = ScoreBreakdown::compute(
+            verdict,
+            cold_setup_ms,
+            missing_prereqs,
+            &manifest.os_matrix,
+            &violations,
+            teardown_clean,
+        );
+        Scorecard {
+            schema_version: SCORECARD_SCHEMA_VERSION.to_string(),
+            manifest_id: manifest.id.clone(),
+            manifest_sha256: manifest_sha.clone(),
+            repo_commit_sha: manifest.commit_sha.clone(),
+            host_os_arch: HostOs::os_arch_string(),
+            verdict,
+            rubric,
+            cold_setup_ms,
+            peak_rss_bytes: 0,
+            peak_disk_bytes: 0,
+            declared_egress_domains: manifest.declared_egress_domains.clone(),
+            observed_egress_domains: observed,
+            egress_violations: violations,
+            measured_token_spend_usd: spend,
+            teardown_diff_clean: teardown_clean,
+            timestamp_utc: Utc::now(),
+            summary,
+            disclosure: AI_DISCLOSURE_FOOTER.to_string(),
+        }
     };
 
     // 1. Fail-closed OS compatibility gate
     if let Err(v) = manifest.check_platform_gate(host_os) {
         return make_card(
             v,
+            0,
             vec![],
             vec![],
             0.0,
@@ -119,6 +136,7 @@ pub async fn execute_manifest(
     if !missing_bins.is_empty() {
         return make_card(
             Verdict::FailPreflight,
+            missing_bins.len(),
             vec![],
             vec![],
             0.0,
@@ -137,6 +155,7 @@ pub async fn execute_manifest(
         Err(e) => {
             return make_card(
                 Verdict::FailInstall,
+                0,
                 vec![],
                 vec![],
                 0.0,
@@ -146,7 +165,6 @@ pub async fn execute_manifest(
         }
     };
 
-    // Start local egress & budget proxy
     let proxy = match EgressBudgetProxy::start(ProxyPolicy {
         allowed_domains: manifest.declared_egress_domains.clone(),
         budget_cap_usd: manifest.budget_cap_usd,
@@ -159,6 +177,7 @@ pub async fn execute_manifest(
             let clean = sandbox.teardown().unwrap_or(false);
             return make_card(
                 Verdict::FailInstall,
+                0,
                 vec![],
                 vec![],
                 0.0,
@@ -169,13 +188,7 @@ pub async fn execute_manifest(
     };
 
     let proxy_url = format!("http://{}", proxy.addr);
-    let mut extra_env = BTreeMap::new();
-    extra_env.insert("HTTP_PROXY".to_string(), proxy_url.clone());
-    extra_env.insert("HTTPS_PROXY".to_string(), proxy_url.clone());
-    extra_env.insert(
-        "REPOFORGE_ADAPTER".to_string(),
-        format!("{:?}", manifest.adapter),
-    );
+    let extra_env = recipes::build_language_env(manifest.adapter, &sandbox.paths, &proxy_url);
 
     let mut verdict = Verdict::Pass;
     let mut summary = format!(
@@ -186,7 +199,6 @@ pub async fn execute_manifest(
     if manifest.adapter == AdapterKind::ReferenceOnly {
         summary = "Reference-only manifest verified with zero code execution.".to_string();
     } else {
-        // Stage 3a: Provision
         if let Some(cmd) = &manifest.provision_cmd {
             if let Some((prog, args)) = cmd.split_first() {
                 match sandbox.run_command(prog, args, &extra_env) {
@@ -207,7 +219,6 @@ pub async fn execute_manifest(
             }
         }
 
-        // Stage 3b: Independent Smoke Probe (install exit 0 != acceptance)
         if verdict == Verdict::Pass {
             if let Some(cmd) = &manifest.smoke_probe_cmd {
                 if let Some((prog, args)) = cmd.split_first() {
@@ -248,7 +259,6 @@ pub async fn execute_manifest(
         );
     }
 
-    // Stage 4: Deterministic Teardown
     let teardown_clean = sandbox.teardown().unwrap_or(false);
     if !teardown_clean && verdict == Verdict::Pass {
         verdict = Verdict::FailTeardown;
@@ -257,6 +267,7 @@ pub async fn execute_manifest(
 
     make_card(
         verdict,
+        0,
         snap.observed_domains.into_iter().collect(),
         snap.egress_violations,
         snap.measured_spend_usd,
@@ -268,6 +279,7 @@ pub async fn execute_manifest(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::recipes::LiveTrySession;
     use tempfile::tempdir;
 
     fn base_manifest(adapter: AdapterKind, os_matrix: Vec<HostOs>) -> RepoManifest {
@@ -308,6 +320,7 @@ mod tests {
 
         let card = execute_manifest(&m, b"fixture", tmp.path(), HostOs::current()).await;
         assert_eq!(card.verdict, Verdict::FailSmokeProbe);
+        assert_eq!(card.rubric.setup_friction, 0);
         assert!(card.teardown_diff_clean);
     }
 
@@ -333,6 +346,7 @@ mod tests {
         let m = base_manifest(AdapterKind::NativeGuarded, vec![HostOs::Macos]);
         let card = execute_manifest(&m, b"fixture", tmp.path(), HostOs::Linux).await;
         assert_eq!(card.verdict, Verdict::UnsupportedOs);
+        assert_eq!(card.rubric.cross_platform_parity, 5);
     }
 
     #[tokio::test]
@@ -344,6 +358,32 @@ mod tests {
         );
         let card = execute_manifest(&m, b"fixture", tmp.path(), HostOs::current()).await;
         assert_eq!(card.verdict, Verdict::Pass);
+        assert_eq!(card.rubric.total, 100);
+        assert_eq!(card.rubric.grade, "A");
         assert!(card.teardown_diff_clean);
+    }
+
+    #[tokio::test]
+    async fn try_session_persists_until_destroyed_then_tears_down_cleanly() {
+        let tmp = tempdir().unwrap();
+        let mut m = base_manifest(
+            AdapterKind::NodeEphemeral,
+            vec![HostOs::Linux, HostOs::Macos, HostOs::Windows],
+        );
+        m.provision_cmd = Some(vec![
+            "sh".into(),
+            "-c".into(),
+            "echo ready > hello.txt".into(),
+        ]);
+
+        let session = LiveTrySession::start(&m, tmp.path(), HostOs::current())
+            .await
+            .expect("start try session");
+        let work_dir = session.info.work_dir.clone();
+        assert!(work_dir.join("hello.txt").is_file());
+
+        let report = session.destroy();
+        assert!(report.teardown_diff_clean);
+        assert!(!work_dir.exists());
     }
 }

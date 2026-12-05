@@ -1,10 +1,104 @@
-use crate::verdict::Verdict;
+use crate::verdict::{HostOs, Verdict};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-pub const SCORECARD_SCHEMA_VERSION: &str = "1.0";
+pub const SCORECARD_SCHEMA_VERSION: &str = "1.1";
 pub const AI_DISCLOSURE_FOOTER: &str =
     "AI-assisted verification under 4NDR0MEDA v1.5 / 4ndr0neering v8.3.0 (PROTOCOL.md §4).";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ScoreBreakdown {
+    pub setup_friction: u8,
+    pub cross_platform_parity: u8,
+    pub egress_hygiene: u8,
+    pub cost_transparency: u8,
+    pub clean_teardown: u8,
+    pub total: u8,
+    pub grade: String,
+}
+
+impl ScoreBreakdown {
+    /// Deterministic 5-dimension rubric (0-100, auto-F on EGRESS_VIOLATION or !teardown_diff_clean).
+    pub fn compute(
+        verdict: Verdict,
+        cold_setup_ms: u64,
+        missing_prereq_count: usize,
+        os_matrix: &[HostOs],
+        egress_violations: &[String],
+        teardown_diff_clean: bool,
+    ) -> Self {
+        let setup_friction: u8 = match verdict {
+            Verdict::Pass => {
+                if cold_setup_ms < 30_000 {
+                    25
+                } else {
+                    20
+                }
+            }
+            Verdict::FailPreflight => {
+                let penalty = (missing_prereq_count.min(3) as u8).saturating_mul(10);
+                25u8.saturating_sub(penalty)
+            }
+            _ => 0,
+        };
+
+        let cross_platform_parity: u8 = match os_matrix.len() {
+            3.. => 20,
+            2 => 12,
+            1 => 5,
+            0 => 0,
+        };
+
+        let egress_hygiene: u8 =
+            if egress_violations.is_empty() && verdict != Verdict::EgressViolation {
+                25
+            } else {
+                0
+            };
+
+        let cost_transparency: u8 = if verdict == Verdict::BudgetExceeded {
+            0
+        } else {
+            15
+        };
+
+        let clean_teardown: u8 = if teardown_diff_clean && verdict != Verdict::FailTeardown {
+            15
+        } else {
+            0
+        };
+
+        let total = setup_friction
+            + cross_platform_parity
+            + egress_hygiene
+            + cost_transparency
+            + clean_teardown;
+
+        let auto_fail = egress_hygiene == 0 || clean_teardown == 0;
+        let grade = if auto_fail || total < 60 {
+            "F"
+        } else if total >= 90 {
+            "A"
+        } else if total >= 80 {
+            "B"
+        } else if total >= 70 {
+            "C"
+        } else {
+            "D"
+        }
+        .to_string();
+
+        Self {
+            setup_friction,
+            cross_platform_parity,
+            egress_hygiene,
+            cost_transparency,
+            clean_teardown,
+            total,
+            grade,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Scorecard {
@@ -14,6 +108,7 @@ pub struct Scorecard {
     pub repo_commit_sha: String,
     pub host_os_arch: String,
     pub verdict: Verdict,
+    pub rubric: ScoreBreakdown,
     pub cold_setup_ms: u64,
     pub peak_rss_bytes: u64,
     pub peak_disk_bytes: u64,
@@ -41,7 +136,8 @@ impl Scorecard {
         };
         format!(
             "# Evidence Card — `{}`\n\n\
-             - **Verdict:** `{}`\n\
+             - **Verdict:** `{}` · **Grade:** `{}` (`{}/100`)\n\
+             - **Rubric Breakdown:** Setup `{}/25` · OS Parity `{}/20` · Egress `{}/25` · Cost `{}/15` · Teardown `{}/15`\n\
              - **Commit SHA:** `{}`\n\
              - **Manifest SHA-256:** `{}`\n\
              - **Host OS/Arch:** `{}`\n\
@@ -56,6 +152,13 @@ impl Scorecard {
              > {}\n",
             self.manifest_id,
             self.verdict,
+            self.rubric.grade,
+            self.rubric.total,
+            self.rubric.setup_friction,
+            self.rubric.cross_platform_parity,
+            self.rubric.egress_hygiene,
+            self.rubric.cost_transparency,
+            self.rubric.clean_teardown,
             self.repo_commit_sha,
             self.manifest_sha256,
             self.host_os_arch,
@@ -76,18 +179,20 @@ impl Scorecard {
         format!(
             "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">\
              <title>Evidence Card · {id}</title>\
-             <style>body{{background:#09090b;color:#f4f4f5;font-family:ui-monospace,monospace;padding:24px}}\
-             .card{{border:1px solid #22d3ee;padding:18px;max-width:720px;border-radius:6px}}\
-             h1{{color:#67e8f9;font-size:18px;margin-top:0}}.badge{{color:#34d399;font-weight:700}}\
-             footer{{margin-top:16px;font-size:12px;color:#a1a1aa}}</style></head>\
+             <style>body{{background:#0b0f14;color:#f4f4f5;font-family:ui-monospace,monospace;padding:24px}}\
+             .card{{border:1px solid #15ffff;padding:18px;max-width:720px;background:#070a0e}}\
+             h1{{color:#15ffff;font-size:18px;margin-top:0}}.badge{{color:#22e5a8;font-weight:700}}\
+             footer{{margin-top:16px;font-size:12px;color:#59636e}}</style></head>\
              <body><div class=\"card\"><h1>Evidence Card · {id}</h1>\
-             <p>Verdict: <span class=\"badge\">{verdict}</span></p>\
+             <p>Verdict: <span class=\"badge\">{verdict}</span> · Grade: <span class=\"badge\">{grade} ({total}/100)</span></p>\
              <p>Commit: <code>{sha}</code> · Host: <code>{host}</code></p>\
              <p>Setup: {ms} ms · Spend: ${spend:.4} · Teardown clean: {clean}</p>\
              <p>{summary}</p>\
              <footer>{disclosure}</footer></div></body></html>",
             id = html_escape(&self.manifest_id),
             verdict = self.verdict,
+            grade = html_escape(&self.rubric.grade),
+            total = self.rubric.total,
             sha = html_escape(&self.repo_commit_sha),
             host = html_escape(&self.host_os_arch),
             ms = self.cold_setup_ms,
@@ -112,7 +217,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scorecard_json_markdown_html_roundtrip_and_disclosure() {
+    fn scorecard_rubric_grades_and_auto_fails_egress_violation() {
+        let all_os = [HostOs::Linux, HostOs::Macos, HostOs::Windows];
+        let perfect = ScoreBreakdown::compute(Verdict::Pass, 1200, 0, &all_os, &[], true);
+        assert_eq!(perfect.total, 100);
+        assert_eq!(perfect.grade, "A");
+
+        let mac_only =
+            ScoreBreakdown::compute(Verdict::UnsupportedOs, 0, 0, &[HostOs::Macos], &[], true);
+        assert_eq!(mac_only.cross_platform_parity, 5);
+        assert_eq!(mac_only.total, 60);
+        assert_eq!(mac_only.grade, "D");
+
+        // Egress violation must auto-fail to F even if other scores are high.
+        let leak = ScoreBreakdown::compute(
+            Verdict::EgressViolation,
+            400,
+            0,
+            &all_os,
+            &["evil.invalid".to_string()],
+            true,
+        );
+        assert_eq!(leak.egress_hygiene, 0);
+        assert_eq!(leak.grade, "F");
+
         let card = Scorecard {
             schema_version: SCORECARD_SCHEMA_VERSION.to_string(),
             manifest_id: "alibaba/page-agent".to_string(),
@@ -120,6 +248,7 @@ mod tests {
             repo_commit_sha: "b".repeat(40),
             host_os_arch: "linux-x86_64".to_string(),
             verdict: Verdict::EgressViolation,
+            rubric: leak,
             cold_setup_ms: 412,
             peak_rss_bytes: 12_000_000,
             peak_disk_bytes: 2_000_000,
@@ -139,6 +268,7 @@ mod tests {
 
         let md = card.render_markdown();
         assert!(md.contains("EGRESS_VIOLATION"));
+        assert!(md.contains("Grade:** `F`"));
         assert!(md.contains(AI_DISCLOSURE_FOOTER));
 
         let html = card.render_html();

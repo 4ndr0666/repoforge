@@ -2,10 +2,12 @@
 
 use clap::{Parser, Subcommand};
 use repoforge_adapters::execute_manifest;
+use repoforge_adapters::recipes::LiveTrySession;
 use repoforge_core::manifest::RepoManifest;
 use repoforge_core::sandbox::SandboxRun;
 use repoforge_core::verdict::HostOs;
 use std::fs;
+use std::io::BufRead;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -32,8 +34,18 @@ pub enum Commands {
         #[arg(long)]
         manifest: PathBuf,
     },
-    /// Execute a manifest inside an isolated ephemeral sandbox and emit a JSON scorecard.
+    /// Execute automated verification and emit a 5-dimension JSON scorecard.
     Verify {
+        #[arg(long)]
+        manifest: PathBuf,
+        #[arg(long, default_value = ".repoforge-state")]
+        state_dir: PathBuf,
+        /// Explicitly acknowledge pre-flight permissions, egress domains, and budget cap.
+        #[arg(long)]
+        yes_accept_preflight: bool,
+    },
+    /// Provision an interactive Try sandbox and keep it alive until you press Enter to destroy it.
+    Try {
         #[arg(long)]
         manifest: PathBuf,
         #[arg(long, default_value = ".repoforge-state")]
@@ -88,6 +100,35 @@ pub async fn run_cli(cli: Cli) -> Result<String, String> {
             let parsed = RepoManifest::parse_and_validate(&text).map_err(|e| e.to_string())?;
             let card = execute_manifest(&parsed, &raw, &state_dir, HostOs::current()).await;
             serde_json::to_string_pretty(&card).map_err(|e| e.to_string())
+        }
+        Commands::Try {
+            manifest,
+            state_dir,
+            yes_accept_preflight,
+        } => {
+            if !yes_accept_preflight {
+                return Err(
+                    "FAIL_PREFLIGHT: execution refused until pre-flight disclosure is accepted (--yes-accept-preflight)."
+                        .to_string(),
+                );
+            }
+            let raw = fs::read(&manifest).map_err(|e| format!("read manifest: {e}"))?;
+            let text = String::from_utf8(raw).map_err(|e| format!("utf8: {e}"))?;
+            let parsed = RepoManifest::parse_and_validate(&text).map_err(|e| e.to_string())?;
+            let session = LiveTrySession::start(&parsed, &state_dir, HostOs::current()).await?;
+            eprintln!("=== REPOFORGE TRY SESSION LIVE ===");
+            eprintln!("Manifest : {}", session.info.manifest_id);
+            eprintln!("Work dir : {}", session.info.work_dir.display());
+            eprintln!("Proxy    : {}", session.info.proxy_url);
+            eprintln!(
+                "Isolated shell command:\n  {}\n",
+                session.info.isolated_shell_cmd
+            );
+            eprintln!("Press ENTER to destroy this sandbox and sweep all artifacts...");
+            let mut line = String::new();
+            let _ = std::io::stdin().lock().read_line(&mut line);
+            let report = session.destroy();
+            serde_json::to_string_pretty(&report).map_err(|e| e.to_string())
         }
         Commands::Gc { state_dir } => {
             let report = SandboxRun::gc_orphans(&state_dir).map_err(|e| e.to_string())?;
@@ -179,5 +220,6 @@ os_matrix = ["linux", "macos", "windows"]
         .await
         .unwrap();
         assert!(ok.contains("\"verdict\": \"PASS\""));
+        assert!(ok.contains("\"grade\": \"A\""));
     }
 }
