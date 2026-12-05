@@ -1,4 +1,6 @@
 //! repoforge-ui: localhost 127.0.0.1 Axum web UI bound strictly to repoforge-core & repoforge-adapters.
+//! Aesthetic: Debossed Cyber-Industrial UI (brushed dark metal plating, recessed #15FFFF filament glow,
+//! cold charcoal-gray inactive state, chamfered corners, embedded 4ndr0666 Ψ glyph).
 
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -7,6 +9,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use repoforge_adapters::execute_manifest;
 use repoforge_core::manifest::{PreflightDisclosure, RepoManifest};
+use repoforge_core::sandbox::{GcReport, SandboxRun};
 use repoforge_core::scorecard::Scorecard;
 use repoforge_core::verdict::HostOs;
 use serde::{Deserialize, Serialize};
@@ -110,6 +113,7 @@ pub fn build_router(state: UiState) -> Router {
         .route("/api/acknowledgements", get(list_acks))
         .route("/api/acknowledge", post(post_ack))
         .route("/api/verify", post(post_verify))
+        .route("/api/gc", post(post_gc))
         .with_state(state)
 }
 
@@ -180,103 +184,624 @@ async fn post_verify(
     Ok(Json(card))
 }
 
+async fn post_gc(State(state): State<UiState>) -> Result<Json<GcReport>, (StatusCode, String)> {
+    SandboxRun::gc_orphans(&state.state_dir)
+        .map(Json)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
 const INDEX_HTML: &str = r##"<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>repoforge · Ephemeral Sandbox &amp; Verification UI</title>
+<title>REPOFORGE · Debossed Cyber-Industrial Verification Plate</title>
 <style>
-  :root { --bg:#09090b; --card:#111318; --border:#27272a; --cyan:#67e8f9; --green:#34d399; --amber:#fbbf24; --red:#f87171; --text:#f4f4f5; --muted:#a1a1aa; }
-  * { box-sizing:border-box; }
-  body { margin:0; background:var(--bg); color:var(--text); font-family:ui-monospace,SFMono-Regular,Menlo,monospace; padding:24px; max-width:1100px; margin:0 auto; }
-  h1 { color:var(--cyan); margin:0 0 6px; font-size:22px; }
-  p.sub { color:var(--muted); margin:0 0 20px; font-size:13px; }
-  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(320px,1fr)); gap:14px; }
-  .card { background:var(--card); border:1px solid var(--border); border-radius:6px; padding:14px; display:flex; flex-direction:column; gap:8px; }
-  .title { color:var(--cyan); font-weight:700; font-size:14px; }
-  .meta { color:var(--muted); font-size:12px; line-height:1.45; }
-  .badges { display:flex; flex-wrap:wrap; gap:6px; }
-  .badge { font-size:11px; padding:2px 7px; border-radius:3px; border:1px solid var(--border); color:#e4e4e7; }
-  button { background:#0e7490; color:#fff; border:none; border-radius:4px; padding:8px 12px; cursor:pointer; font-family:inherit; font-size:12px; font-weight:700; }
-  button:hover { background:#0891b2; }
-  button:disabled { opacity:0.5; cursor:wait; }
-  .result { margin-top:8px; padding:10px; border-radius:4px; background:#09090b; border:1px solid var(--border); font-size:12px; white-space:pre-wrap; }
-  .PASS { border-color:var(--green); color:var(--green); }
-  .UNSUPPORTED_OS, .FAIL_PREFLIGHT { border-color:var(--amber); color:var(--amber); }
-  .FAIL_INSTALL, .FAIL_SMOKE_PROBE, .FAIL_TEARDOWN, .EGRESS_VIOLATION, .BUDGET_EXCEEDED { border-color:var(--red); color:var(--red); }
+  :root {
+    --plate-bg: #0b0f14;
+    --plate-mid: #10161d;
+    --trench-bg: #070a0e;
+    --trench-cold: #0c1015;
+    --seam: rgba(255, 255, 255, 0.045);
+    --cut-glint: rgba(180, 210, 225, 0.09);
+    --cut-shadow: rgba(0, 0, 0, 0.88);
+    --accent-cyan: #15FFFF;
+    --cyan-soft: rgba(21, 255, 255, 0.14);
+    --cyan-edge: rgba(21, 255, 255, 0.55);
+    --cyan-dim: rgba(21, 255, 255, 0.22);
+    --cold-border: #232a32;
+    --cold-text: #59636e;
+    --cold-muted: #3c444d;
+    --alert-red: #ff0055;
+    --ok-green: #22e5a8;
+    --warn-amber: #e5a922;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --font-display: "Orbitron", "JetBrains Mono", sans-serif;
+  }
+
+  * {
+    box-sizing: border-box;
+    transition: color 150ms ease-in-out, border-color 150ms ease-in-out,
+                background-color 150ms ease-in-out, box-shadow 150ms ease-in-out,
+                opacity 150ms ease-in-out;
+  }
+
+  html, body {
+    margin: 0;
+    min-height: 100vh;
+    background-color: var(--plate-bg);
+    /* Brushed dark metallic plating + subtle etched circuit grid */
+    background-image:
+      repeating-linear-gradient(
+        0deg,
+        rgba(255,255,255,0.012) 0px,
+        rgba(255,255,255,0.012) 1px,
+        transparent 1px,
+        transparent 3px
+      ),
+      linear-gradient(90deg, rgba(21,255,255,0.025) 1px, transparent 1px),
+      linear-gradient(0deg, rgba(21,255,255,0.025) 1px, transparent 1px),
+      radial-gradient(circle at 50% 0%, #141c25 0%, #090c10 75%);
+    background-size: 100% 3px, 48px 48px, 48px 48px, 100% 100%;
+    color: var(--cold-text);
+    font-family: var(--font-mono);
+    font-size: 13px;
+    line-height: 1.5;
+  }
+
+  /* Flush chassis plate */
+  .chassis {
+    max-width: 1280px;
+    margin: 0 auto;
+    padding: 20px 24px 36px;
+  }
+
+  /* Top etched header bar — strictly flush, debossed seams */
+  .header-plate {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 14px 20px;
+    margin-bottom: 20px;
+    background: var(--trench-bg);
+    border: 1px solid var(--cold-border);
+    box-shadow:
+      inset 0 2px 6px var(--cut-shadow),
+      inset 0 -1px 0 var(--cut-glint);
+    clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 14px 100%, 0 calc(100% - 14px));
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+
+  .glyph-well {
+    width: 48px;
+    height: 48px;
+    display: grid;
+    place-items: center;
+    background: #05080b;
+    border: 1px solid rgba(21, 255, 255, 0.35);
+    box-shadow:
+      inset 0 2px 8px rgba(0, 0, 0, 0.95),
+      inset 0 0 12px rgba(21, 255, 255, 0.18);
+    clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px));
+  }
+
+  .glyph-svg {
+    width: 38px;
+    height: 38px;
+    filter: drop-shadow(0 0 3px rgba(21, 255, 255, 0.55));
+  }
+
+  .glyph-ring-1 {
+    transform-origin: 64px 64px;
+    animation: slow-spin 28s linear infinite;
+  }
+  .glyph-ring-2 {
+    transform-origin: 64px 64px;
+    animation: slow-spin 18s linear infinite reverse;
+  }
+  @keyframes slow-spin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+  }
+
+  .brand-title {
+    font-family: var(--font-display);
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: 0.18em;
+    color: var(--accent-cyan);
+    text-shadow: 0 0 6px rgba(21, 255, 255, 0.35);
+    margin: 0;
+  }
+
+  .brand-sub {
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    color: var(--cold-text);
+    margin-top: 2px;
+  }
+
+  .header-actions {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .telemetry-chip {
+    padding: 5px 10px;
+    background: var(--trench-cold);
+    border: 1px solid var(--cold-border);
+    box-shadow: inset 0 1px 4px var(--cut-shadow);
+    font-size: 11px;
+    color: var(--cold-text);
+    letter-spacing: 0.06em;
+  }
+  .telemetry-chip strong {
+    color: var(--accent-cyan);
+    font-weight: 600;
+  }
+
+  /* Two-column flush workstation layout */
+  .workstation {
+    display: grid;
+    grid-template-columns: 1.15fr 0.85fr;
+    gap: 18px;
+    align-items: start;
+  }
+
+  @media (max-width: 960px) {
+    .workstation { grid-template-columns: 1fr; }
+  }
+
+  .panel-label {
+    font-size: 11px;
+    letter-spacing: 0.22em;
+    text-transform: uppercase;
+    color: var(--cold-muted);
+    margin: 0 0 10px 2px;
+    display: flex;
+    justify-content: space-between;
+  }
+
+  /* Cold / Deactivated Repo Trench Cards (strictly charcoal-gray when inactive) */
+  .repo-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+    gap: 10px;
+  }
+
+  .repo-slot {
+    position: relative;
+    cursor: pointer;
+    padding: 12px 14px;
+    background: var(--trench-cold);
+    border: 1px solid var(--cold-border);
+    box-shadow:
+      inset 0 2px 6px rgba(0, 0, 0, 0.9),
+      inset 0 -1px 0 rgba(255, 255, 255, 0.035);
+    clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px));
+    color: var(--cold-text);
+    user-select: none;
+  }
+
+  /* Subtle recessed etched trench line along top */
+  .repo-slot::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 10px;
+    height: 1px;
+    background: #1b222a;
+  }
+
+  .repo-slot:hover {
+    border-color: #36424f;
+    color: #828f9c;
+  }
+
+  /* SINGLE ENERGIZED ACTIVE ITEM — deep recessed #15FFFF filament glow */
+  .repo-slot.active {
+    background: #060b10;
+    border-color: var(--cyan-edge);
+    box-shadow:
+      inset 0 2px 10px rgba(0, 0, 0, 0.95),
+      inset 0 0 14px rgba(21, 255, 255, 0.16),
+      inset 0 1px 0 rgba(21, 255, 255, 0.45);
+    color: #b7d7de;
+  }
+
+  .repo-slot.active::before {
+    background: var(--accent-cyan);
+    box-shadow: 0 0 6px var(--accent-cyan);
+  }
+
+  .repo-id {
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    color: #6a7581;
+    margin-bottom: 6px;
+    word-break: break-word;
+  }
+
+  .repo-slot.active .repo-id {
+    color: var(--accent-cyan);
+    text-shadow: 0 0 5px rgba(21, 255, 255, 0.4);
+  }
+
+  .capsule-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-bottom: 6px;
+  }
+
+  /* Low-profile chamfered capsules — cold by default, recessed cyan only on active */
+  .capsule {
+    font-size: 10px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    padding: 2px 6px;
+    background: #080b0f;
+    border: 1px solid #1d242c;
+    color: #4f5963;
+    clip-path: polygon(0 0, calc(100% - 4px) 0, 100% 4px, 100% 100%, 4px 100%, 0 calc(100% - 4px));
+  }
+
+  .repo-slot.active .capsule {
+    border-color: rgba(21, 255, 255, 0.32);
+    color: #8fe8ee;
+    box-shadow: inset 0 0 6px rgba(21, 255, 255, 0.12);
+  }
+
+  .repo-meta-line {
+    font-size: 11px;
+    color: #414a54;
+  }
+  .repo-slot.active .repo-meta-line {
+    color: #7ea3ac;
+  }
+
+  /* Right-hand Recessed Inspector & Console Plate */
+  .inspector-plate {
+    position: sticky;
+    top: 18px;
+    padding: 18px;
+    background: var(--trench-bg);
+    border: 1px solid var(--cold-border);
+    box-shadow:
+      inset 0 3px 10px rgba(0, 0, 0, 0.95),
+      inset 0 -1px 0 var(--cut-glint);
+    clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 14px 100%, 0 calc(100% - 14px));
+  }
+
+  .inspector-plate.energized {
+    border-color: rgba(21, 255, 255, 0.35);
+    box-shadow:
+      inset 0 3px 12px rgba(0, 0, 0, 0.95),
+      inset 0 0 18px rgba(21, 255, 255, 0.08);
+  }
+
+  .insp-title {
+    font-family: var(--font-display);
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    color: var(--accent-cyan);
+    margin: 0 0 12px;
+  }
+
+  .kv-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-bottom: 16px;
+    font-size: 12px;
+  }
+
+  .kv-table tr {
+    border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+  }
+
+  .kv-table td {
+    padding: 6px 4px;
+    vertical-align: top;
+  }
+
+  .kv-table td:first-child {
+    color: #525d68;
+    text-transform: uppercase;
+    font-size: 10px;
+    letter-spacing: 0.12em;
+    width: 130px;
+  }
+
+  .kv-table td:last-child {
+    color: #b7c4ce;
+    word-break: break-all;
+  }
+
+  /* Chamfered button modeled directly on 4ndr0666_btn.png */
+  .btn-chamfer {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 10px 20px;
+    background: rgba(8, 22, 29, 0.85);
+    color: var(--accent-cyan);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    border: 1px solid var(--accent-cyan);
+    box-shadow:
+      inset 0 2px 8px rgba(0, 0, 0, 0.85),
+      inset 0 0 12px rgba(21, 255, 255, 0.18);
+    clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 12px 100%, 0 calc(100% - 12px));
+    cursor: pointer;
+    width: 100%;
+  }
+
+  .btn-chamfer:hover:not(:disabled) {
+    background: rgba(21, 255, 255, 0.14);
+    box-shadow:
+      inset 0 0 18px rgba(21, 255, 255, 0.34),
+      inset 0 1px 0 rgba(21, 255, 255, 0.8);
+    color: #e6ffff;
+  }
+
+  .btn-chamfer:disabled {
+    opacity: 0.4;
+    cursor: wait;
+  }
+
+  .btn-destructive {
+    width: auto;
+    padding: 6px 12px;
+    font-size: 11px;
+    background: rgba(24, 6, 14, 0.85);
+    color: var(--alert-red);
+    border-color: rgba(255, 0, 85, 0.65);
+    box-shadow:
+      inset 0 2px 6px rgba(0, 0, 0, 0.9),
+      inset 0 0 8px rgba(255, 0, 85, 0.14);
+  }
+
+  .btn-destructive:hover:not(:disabled) {
+    background: rgba(255, 0, 85, 0.18);
+    box-shadow: inset 0 0 14px rgba(255, 0, 85, 0.35);
+    color: #ffffff;
+  }
+
+  /* Recessed Evidence Card Console Well */
+  .console-well {
+    margin-top: 14px;
+    padding: 12px 14px;
+    background: #04070a;
+    border: 1px solid #1a2129;
+    box-shadow: inset 0 3px 10px rgba(0, 0, 0, 0.95);
+    font-size: 12px;
+    white-space: pre-wrap;
+    color: #7c8996;
+    min-height: 110px;
+  }
+
+  .console-well.PASS {
+    border-color: rgba(34, 229, 168, 0.5);
+    box-shadow: inset 0 3px 10px rgba(0, 0, 0, 0.95), inset 0 0 14px rgba(34, 229, 168, 0.12);
+    color: var(--ok-green);
+  }
+
+  .console-well.UNSUPPORTED_OS,
+  .console-well.FAIL_PREFLIGHT {
+    border-color: rgba(229, 169, 34, 0.5);
+    box-shadow: inset 0 3px 10px rgba(0, 0, 0, 0.95), inset 0 0 14px rgba(229, 169, 34, 0.1);
+    color: var(--warn-amber);
+  }
+
+  .console-well.FAIL_INSTALL,
+  .console-well.FAIL_SMOKE_PROBE,
+  .console-well.FAIL_TEARDOWN,
+  .console-well.EGRESS_VIOLATION,
+  .console-well.BUDGET_EXCEEDED {
+    border-color: rgba(255, 0, 85, 0.55);
+    box-shadow: inset 0 3px 10px rgba(0, 0, 0, 0.95), inset 0 0 14px rgba(255, 0, 85, 0.12);
+    color: var(--alert-red);
+  }
+
+  /* Custom minimal scrollbar */
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: #05080b; }
+  ::-webkit-scrollbar-thumb { background: #1c2630; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--accent-cyan); }
 </style>
 </head>
 <body>
-  <h1>repoforge · Ephemeral Sandbox &amp; Verification Dashboard</h1>
-  <p class="sub">Localhost 127.0.0.1 UI backed directly by repoforge-core. Every run enforces env_clear(), isolated HOME/XDG, local egress/budget proxy, independent smoke probe, and deterministic teardown.</p>
-  <div id="grid" class="grid">Loading manifests...</div>
+  <div class="chassis">
+    <header class="header-plate">
+      <div class="brand">
+        <div class="glyph-well" aria-hidden="true">
+          <svg viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg" class="glyph-svg" fill="none" stroke="var(--accent-cyan)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+            <path class="glyph-ring-1" d="M 64,12 A 52,52 0 1 1 63.9,12 Z" stroke-dasharray="21.78 21.78" stroke-width="2" />
+            <path class="glyph-ring-2" d="M 64,20 A 44,44 0 1 1 63.9,20 Z" stroke-dasharray="10 10" stroke-width="1.5" opacity="0.7" />
+            <path class="glyph-hex" d="M64 30 L91.3 47 L91.3 81 L64 98 L36.7 81 L36.7 47 Z" />
+            <text x="64" y="67" text-anchor="middle" dominant-baseline="middle" fill="var(--accent-cyan)" stroke="none" font-size="56" font-weight="700" font-family="Georgia, serif">Ψ</text>
+          </svg>
+        </div>
+        <div>
+          <h1 class="brand-title">REPOFORGE</h1>
+          <div class="brand-sub">EPHEMERAL SANDBOX &amp; REPRODUCIBLE EVIDENCE HARNESS · 127.0.0.1</div>
+        </div>
+      </div>
+      <div class="header-actions">
+        <div class="telemetry-chip">MANIFESTS: <strong id="manifest-count">0</strong></div>
+        <div class="telemetry-chip">ISOLATION: <strong>ENV_CLEAR + PROXY</strong></div>
+        <button id="gc-btn" class="btn-chamfer btn-destructive" type="button">GC ORPHANS</button>
+      </div>
+    </header>
+
+    <div class="workstation">
+      <section>
+        <div class="panel-label">
+          <span>01 // PINNED REPOSITORY SLOTS (SELECT ONE TO ENERGIZE)</span>
+          <span id="active-indicator">IDLE</span>
+        </div>
+        <div id="repo-grid" class="repo-grid">Loading manifests...</div>
+      </section>
+
+      <aside id="inspector" class="inspector-plate">
+        <div class="panel-label"><span>02 // PRE-FLIGHT DISCLOSURE &amp; EVIDENCE CONSOLE</span></div>
+        <h2 id="insp-title" class="insp-title">SELECT A REPOSITORY SLOT</h2>
+        <table class="kv-table" id="kv-table">
+          <tbody>
+            <tr><td>Status</td><td>All slots cold. Click any debossed slot to inspect permissions, pinned commit SHA, and egress allowlist.</td></tr>
+          </tbody>
+        </table>
+        <button id="run-btn" class="btn-chamfer" type="button" disabled>ACKNOWLEDGE PRE-FLIGHT &amp; VERIFY</button>
+        <div id="console-well" class="console-well">Awaiting operator target selection...</div>
+      </aside>
+    </div>
+  </div>
+
 <script>
-async function load() {
+let MANIFESTS = [];
+let ACKS = new Set();
+let ACTIVE_ID = null;
+
+const gridEl = document.getElementById('repo-grid');
+const countEl = document.getElementById('manifest-count');
+const activeIndEl = document.getElementById('active-indicator');
+const inspEl = document.getElementById('inspector');
+const inspTitleEl = document.getElementById('insp-title');
+const kvBodyEl = document.querySelector('#kv-table tbody');
+const runBtnEl = document.getElementById('run-btn');
+const consoleEl = document.getElementById('console-well');
+const gcBtnEl = document.getElementById('gc-btn');
+
+function renderGrid() {
+  gridEl.innerHTML = '';
+  for (const m of MANIFESTS) {
+    const isActive = m.manifest_id === ACTIVE_ID;
+    const slot = document.createElement('div');
+    slot.className = 'repo-slot' + (isActive ? ' active' : '');
+    slot.innerHTML = `
+      <div class="repo-id">${m.manifest_id}</div>
+      <div class="capsule-row">
+        <span class="capsule">${m.adapter}</span>
+        <span class="capsule">${m.supported_oses.join('/')}</span>
+        <span class="capsule">$${Number(m.budget_cap_usd).toFixed(2)}</span>
+      </div>
+      <div class="repo-meta-line">SHA ${m.commit_sha.slice(0, 12)} · ${ACKS.has(m.manifest_id) ? 'ACKED' : 'PRE-FLIGHT LOCKED'}</div>
+    `;
+    slot.addEventListener('click', () => selectManifest(m.manifest_id));
+    gridEl.appendChild(slot);
+  }
+}
+
+function selectManifest(id) {
+  ACTIVE_ID = id;
+  const m = MANIFESTS.find(x => x.manifest_id === id);
+  if (!m) return;
+  renderGrid();
+  activeIndEl.textContent = id;
+  inspEl.classList.add('energized');
+  inspTitleEl.textContent = m.manifest_id;
+  kvBodyEl.innerHTML = `
+    <tr><td>Adapter</td><td>${m.adapter}</td></tr>
+    <tr><td>Commit SHA</td><td>${m.commit_sha}</td></tr>
+    <tr><td>OS Matrix</td><td>${m.supported_oses.join(', ')}</td></tr>
+    <tr><td>Egress Allow</td><td>${(m.declared_egress_domains || []).join(', ') || 'none'}</td></tr>
+    <tr><td>Env Keys</td><td>${(m.required_env_keys || []).join(', ') || 'none'}</td></tr>
+    <tr><td>Preflight Bins</td><td>${(m.preflight_binaries || []).join(', ') || 'none'}</td></tr>
+    <tr><td>Budget Cap</td><td>$${Number(m.budget_cap_usd).toFixed(2)} USD</td></tr>
+    <tr><td>Manifest SHA</td><td>${m.manifest_sha256.slice(0, 24)}...</td></tr>
+  `;
+  runBtnEl.disabled = false;
+  runBtnEl.textContent = ACKS.has(id) ? 'RUN ISOLATED VERIFICATION' : 'ACKNOWLEDGE PRE-FLIGHT & VERIFY';
+  consoleEl.className = 'console-well';
+  consoleEl.textContent = 'Ready. Execution uses env_clear(), ephemeral HOME/XDG, local egress proxy, independent smoke probe, and deterministic teardown.';
+}
+
+runBtnEl.addEventListener('click', async () => {
+  if (!ACTIVE_ID) return;
+  const targetId = ACTIVE_ID;
+  runBtnEl.disabled = true;
+  consoleEl.className = 'console-well';
+  consoleEl.textContent = `[RUNNING] Provisioning isolated sandbox & egress proxy for ${targetId}...`;
+  try {
+    await fetch('/api/acknowledge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ manifest_id: targetId })
+    });
+    ACKS.add(targetId);
+    renderGrid();
+
+    const res = await fetch('/api/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ manifest_id: targetId })
+    });
+    const data = await res.json();
+    consoleEl.className = 'console-well ' + (data.verdict || '');
+    consoleEl.textContent =
+      `VERDICT         : ${data.verdict}\n` +
+      `COMMIT SHA      : ${data.repo_commit_sha}\n` +
+      `COLD SETUP      : ${data.cold_setup_ms} ms\n` +
+      `OBSERVED EGRESS : ${(data.observed_egress_domains || []).join(', ') || 'none'}\n` +
+      `VIOLATIONS      : ${(data.egress_violations || []).join(', ') || 'none'}\n` +
+      `MEASURED SPEND  : $${Number(data.measured_token_spend_usd || 0).toFixed(4)}\n` +
+      `TEARDOWN CLEAN  : ${data.teardown_diff_clean}\n` +
+      `SUMMARY         : ${data.summary}`;
+    runBtnEl.textContent = 'RE-RUN VERIFICATION';
+  } catch (e) {
+    consoleEl.className = 'console-well FAIL_INSTALL';
+    consoleEl.textContent = 'Execution error: ' + e;
+  } finally {
+    runBtnEl.disabled = false;
+  }
+});
+
+gcBtnEl.addEventListener('click', async () => {
+  gcBtnEl.disabled = true;
+  try {
+    const res = await fetch('/api/gc', { method: 'POST' });
+    const data = await res.json();
+    consoleEl.className = 'console-well PASS';
+    consoleEl.textContent =
+      `[GC ORPHANS COMPLETE]\n` +
+      `Journals swept  : ${data.journals_swept}\n` +
+      `PIDs terminated : ${data.pids_terminated}\n` +
+      `Dirs removed    : ${data.dirs_removed}`;
+  } catch (e) {
+    consoleEl.className = 'console-well FAIL_TEARDOWN';
+    consoleEl.textContent = 'GC error: ' + e;
+  } finally {
+    gcBtnEl.disabled = false;
+  }
+});
+
+async function init() {
   const [manifests, ackRes] = await Promise.all([
     fetch('/api/manifests').then(r => r.json()),
     fetch('/api/acknowledgements').then(r => r.json()),
   ]);
-  const acks = new Set(ackRes.acknowledged || []);
-  const grid = document.getElementById('grid');
-  grid.innerHTML = '';
-  for (const m of manifests) {
-    const card = document.createElement('div');
-    card.className = 'card';
-    const isAck = acks.has(m.manifest_id);
-    card.innerHTML = `
-      <div class="title">${m.manifest_id}</div>
-      <div class="badges">
-        <span class="badge">${m.adapter}</span>
-        <span class="badge">OS: ${m.supported_oses.join(', ')}</span>
-        <span class="badge">cap: $${m.budget_cap_usd.toFixed(2)}</span>
-      </div>
-      <div class="meta">
-        SHA: <code>${m.commit_sha.slice(0,12)}</code><br>
-        Egress: ${m.declared_egress_domains.join(', ') || 'none'}<br>
-        Env keys: ${m.required_env_keys.join(', ') || 'none'}<br>
-        Prereqs: ${m.preflight_binaries.join(', ') || 'none'}
-      </div>
-      <button data-id="${m.manifest_id}">${isAck ? 'Run Verification' : 'Acknowledge Pre-Flight & Verify'}</button>
-      <div class="result" style="display:none"></div>
-    `;
-    const btn = card.querySelector('button');
-    const out = card.querySelector('.result');
-    btn.addEventListener('click', async () => {
-      btn.disabled = true;
-      out.style.display = 'block';
-      out.className = 'result';
-      out.textContent = 'Running isolated sandbox verification...';
-      try {
-        await fetch('/api/acknowledge', {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({manifest_id: m.manifest_id})
-        });
-        const res = await fetch('/api/verify', {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({manifest_id: m.manifest_id})
-        });
-        const data = await res.json();
-        out.className = 'result ' + (data.verdict || '');
-        out.textContent =
-          `VERDICT: ${data.verdict}\n` +
-          `Setup: ${data.cold_setup_ms} ms | Teardown clean: ${data.teardown_diff_clean}\n` +
-          `Observed egress: ${(data.observed_egress_domains || []).join(', ') || 'none'}\n` +
-          `Spend: $${Number(data.measured_token_spend_usd || 0).toFixed(4)}\n` +
-          `Summary: ${data.summary}`;
-        btn.textContent = 'Re-run Verification';
-      } catch (e) {
-        out.textContent = 'Error: ' + e;
-      } finally {
-        btn.disabled = false;
-      }
-    });
-    grid.appendChild(card);
-  }
+  MANIFESTS = manifests;
+  ACKS = new Set(ackRes.acknowledged || []);
+  countEl.textContent = String(MANIFESTS.length);
+  renderGrid();
 }
-load();
+init();
 </script>
 </body>
 </html>
