@@ -5,11 +5,13 @@ category = "the-next-new-thing"
 subcategory = "node_ephemeral"
 episode = "2026-07-10"
 repo_url = "https://github.com/facebook/astryx"
-commit_sha = "0000000000000000000000000000000000000007"
+commit_sha = "2f30a88c7ddad4f6996cd05571658915259a95b3"
 adapter = "node_ephemeral"
 os_matrix = ["linux", "macos", "windows"]
 required_env_keys = []
-declared_egress_domains = ["registry.npmjs.org"]
+declared_egress_domains = ["github.com", "registry.npmjs.org"]
 budget_cap_usd = 0.00
-preflight_binaries = ["node", "npm"]
-notes = "Meta open-source React/agent-ready UI design system (placeholder SHA — pin live upstream commit before Lane B run)"
+preflight_binaries = ["git", "node", "npm"]
+provision_cmd = ['sh', '-c', 'git init -q && git fetch --depth 1 https://github.com/facebook/astryx.git 2f30a88c7ddad4f6996cd05571658915259a95b3 && git checkout -q FETCH_HEAD']
+smoke_probe_cmd = ['sh', '-c', 'test "$(git rev-parse HEAD)" = "2f30a88c7ddad4f6996cd05571658915259a95b3" && test -n "$(ls -A)"']
+notes = "Meta open-source React/agent-ready UI design system"

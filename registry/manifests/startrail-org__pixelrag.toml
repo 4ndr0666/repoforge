@@ -5,11 +5,13 @@ category = "the-next-new-thing"
 subcategory = "uv_python"
 episode = "2026-07-10"
 repo_url = "https://github.com/StarTrail-org/PixelRAG"
-commit_sha = "0000000000000000000000000000000000000005"
+commit_sha = "a4a7894ac1949a6f2d94f7831a8adaa2f16b3e45"
 adapter = "uv_python"
 os_matrix = ["linux", "macos", "windows"]
 required_env_keys = ["OPENAI_API_KEY"]
-declared_egress_domains = ["pypi.org", "api.openai.com"]
+declared_egress_domains = ["github.com", "pypi.org", "api.openai.com"]
 budget_cap_usd = 0.25
-preflight_binaries = ["uv"]
-notes = "Visual web capture/RAG API + Python package (placeholder SHA — pin live upstream commit before Lane B run)"
+preflight_binaries = ["git", "uv"]
+provision_cmd = ['sh', '-c', 'git init -q && git fetch --depth 1 https://github.com/StarTrail-org/PixelRAG.git a4a7894ac1949a6f2d94f7831a8adaa2f16b3e45 && git checkout -q FETCH_HEAD']
+smoke_probe_cmd = ['sh', '-c', 'test "$(git rev-parse HEAD)" = "a4a7894ac1949a6f2d94f7831a8adaa2f16b3e45" && test -n "$(ls -A)"']
+notes = "Visual web capture/RAG API + Python package"

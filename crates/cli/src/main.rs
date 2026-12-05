@@ -22,6 +22,11 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
+    /// List all validated manifests in the registry directory.
+    List {
+        #[arg(long, default_value = "registry/manifests")]
+        registry: PathBuf,
+    },
     /// Inspect pre-flight disclosure for a manifest TOML file.
     Preflight {
         #[arg(long)]
@@ -46,6 +51,8 @@ pub enum Commands {
     Serve {
         #[arg(long, default_value = "127.0.0.1:7878")]
         bind: String,
+        #[arg(long, default_value = "registry/manifests")]
+        registry: PathBuf,
         #[arg(long, default_value = ".repoforge-state")]
         state_dir: PathBuf,
     },
@@ -53,6 +60,11 @@ pub enum Commands {
 
 pub async fn run_cli(cli: Cli) -> Result<String, String> {
     match cli.command {
+        Commands::List { registry } => {
+            let loaded = repoforge_ui::load_manifests_from_dir(&registry);
+            let disclosures: Vec<_> = loaded.into_iter().map(|m| m.disclosure).collect();
+            serde_json::to_string_pretty(&disclosures).map_err(|e| e.to_string())
+        }
         Commands::Preflight { manifest } => {
             let raw = fs::read(&manifest).map_err(|e| format!("read manifest: {e}"))?;
             let text = String::from_utf8(raw.clone()).map_err(|e| format!("utf8: {e}"))?;
@@ -81,11 +93,22 @@ pub async fn run_cli(cli: Cli) -> Result<String, String> {
             let report = SandboxRun::gc_orphans(&state_dir).map_err(|e| e.to_string())?;
             serde_json::to_string_pretty(&report).map_err(|e| e.to_string())
         }
-        Commands::Serve { bind, state_dir } => {
+        Commands::Serve {
+            bind,
+            registry,
+            state_dir,
+        } => {
+            let loaded = repoforge_ui::load_manifests_from_dir(&registry);
+            let count = loaded.len();
             let listener = tokio::net::TcpListener::bind(&bind)
                 .await
                 .map_err(|e| format!("bind {bind}: {e}"))?;
-            let ui_state = repoforge_ui::UiState::load(vec![], state_dir);
+            let addr = listener.local_addr().map_err(|e| e.to_string())?;
+            eprintln!(
+                "repoforge UI listening on http://{addr} (loaded {count} manifests from {})",
+                registry.display()
+            );
+            let ui_state = repoforge_ui::UiState::load(loaded, state_dir);
             axum::serve(listener, repoforge_ui::build_router(ui_state))
                 .await
                 .map_err(|e| format!("serve error: {e}"))?;
@@ -128,7 +151,7 @@ category = "reference"
 subcategory = "prompts"
 episode = "2026-07-10"
 repo_url = "https://github.com/asgeirtj/system_prompts_leaks"
-commit_sha = "abcdef0123456789abcdef0123456789abcdef01"
+commit_sha = "4426e53a87465a4e96212f7c7d24b8825eac77c3"
 adapter = "reference_only"
 os_matrix = ["linux", "macos", "windows"]
 "#,

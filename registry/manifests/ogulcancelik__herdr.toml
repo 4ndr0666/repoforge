@@ -5,11 +5,13 @@ category = "the-next-new-thing"
 subcategory = "native_guarded"
 episode = "2026-07-10"
 repo_url = "https://github.com/ogulcancelik/herdr"
-commit_sha = "000000000000000000000000000000000000000a"
+commit_sha = "fc0f99a5c54e40e60270c4f91c20ebaef03bb924"
 adapter = "native_guarded"
 os_matrix = ["linux", "macos"]
 required_env_keys = []
 declared_egress_domains = ["github.com"]
 budget_cap_usd = 0.00
-preflight_binaries = []
-notes = "Multi-agent terminal pane manager (placeholder SHA — pin live upstream commit before Lane B run)"
+preflight_binaries = ["git"]
+provision_cmd = ['sh', '-c', 'git init -q && git fetch --depth 1 https://github.com/ogulcancelik/herdr.git fc0f99a5c54e40e60270c4f91c20ebaef03bb924 && git checkout -q FETCH_HEAD']
+smoke_probe_cmd = ['sh', '-c', 'test "$(git rev-parse HEAD)" = "fc0f99a5c54e40e60270c4f91c20ebaef03bb924" && test -n "$(ls -A)"']
+notes = "Multi-agent terminal pane manager"

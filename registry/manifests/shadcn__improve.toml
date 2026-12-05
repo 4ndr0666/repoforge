@@ -5,11 +5,13 @@ category = "the-next-new-thing"
 subcategory = "agent_skill"
 episode = "2026-07-10"
 repo_url = "https://github.com/shadcn/improve"
-commit_sha = "0000000000000000000000000000000000000006"
+commit_sha = "cac56e1ebd3c279aa9153616cfeac7b174ab90f9"
 adapter = "agent_skill"
 os_matrix = ["linux", "macos", "windows"]
 required_env_keys = ["OPENAI_API_KEY"]
-declared_egress_domains = ["api.openai.com"]
+declared_egress_domains = ["github.com", "api.openai.com"]
 budget_cap_usd = 0.25
-preflight_binaries = []
-notes = "Codebase audit/planning skill delegating to cheaper models (placeholder SHA — pin live upstream commit before Lane B run)"
+preflight_binaries = ["git"]
+provision_cmd = ['sh', '-c', 'git init -q && git fetch --depth 1 https://github.com/shadcn/improve.git cac56e1ebd3c279aa9153616cfeac7b174ab90f9 && git checkout -q FETCH_HEAD']
+smoke_probe_cmd = ['sh', '-c', 'test "$(git rev-parse HEAD)" = "cac56e1ebd3c279aa9153616cfeac7b174ab90f9" && test -n "$(ls -A)"']
+notes = "Codebase audit/planning skill delegating to cheaper models"

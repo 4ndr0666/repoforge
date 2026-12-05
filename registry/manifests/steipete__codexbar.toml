@@ -5,11 +5,13 @@ category = "the-next-new-thing"
 subcategory = "native_guarded"
 episode = "2026-07-10"
 repo_url = "https://github.com/steipete/CodexBar"
-commit_sha = "0000000000000000000000000000000000000004"
+commit_sha = "06f88a153c17a51336d5daf19b4adb0e156c7881"
 adapter = "native_guarded"
 os_matrix = ["macos"]
 required_env_keys = []
 declared_egress_domains = ["github.com"]
 budget_cap_usd = 0.00
-preflight_binaries = ["swift"]
-notes = "macOS-only menu bar tracker; cross-platform UNSUPPORTED_OS gate test (placeholder SHA — pin live upstream commit before Lane B run)"
+preflight_binaries = ["git", "swift"]
+provision_cmd = ['sh', '-c', 'git init -q && git fetch --depth 1 https://github.com/steipete/CodexBar.git 06f88a153c17a51336d5daf19b4adb0e156c7881 && git checkout -q FETCH_HEAD']
+smoke_probe_cmd = ['sh', '-c', 'test "$(git rev-parse HEAD)" = "06f88a153c17a51336d5daf19b4adb0e156c7881" && test -n "$(ls -A)"']
+notes = "macOS-only menu bar tracker; cross-platform UNSUPPORTED_OS gate test"

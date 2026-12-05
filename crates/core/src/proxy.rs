@@ -84,6 +84,8 @@ async fn handle_connection(
         return Ok(());
     }
     let req = String::from_utf8_lossy(&buf[..n]);
+    let mut is_connect = false;
+    let mut target_authority = String::new();
     let mut host = String::new();
     let mut request_cost = policy.default_request_cost_usd;
 
@@ -91,6 +93,8 @@ async fn handle_connection(
         if idx == 0 {
             let parts: Vec<&str> = line.split_whitespace().collect();
             if parts.len() >= 2 && parts[0].eq_ignore_ascii_case("CONNECT") {
+                is_connect = true;
+                target_authority = parts[1].to_string();
                 host = parts[1].to_string();
             }
         } else if let Some((k, v)) = line.split_once(':') {
@@ -110,7 +114,12 @@ async fn handle_connection(
 
     let clean_host = host.split(':').next().unwrap_or(&host).to_ascii_lowercase();
 
-    let (status_line, verdict_header, body) = {
+    enum Decision {
+        Allow,
+        Deny(&'static str, &'static str, String),
+    }
+
+    let decision = {
         let mut tel = telemetry.lock().expect("proxy telemetry lock");
         if !clean_host.is_empty() {
             tel.observed_domains.insert(clean_host.clone());
@@ -118,7 +127,7 @@ async fn handle_connection(
         if clean_host.is_empty() || !domain_allowed(&clean_host, &policy.allowed_domains) {
             tel.egress_violations.push(clean_host.clone());
             tel.requests_blocked += 1;
-            (
+            Decision::Deny(
                 "HTTP/1.1 403 Forbidden",
                 "EGRESS_VIOLATION",
                 format!("blocked undeclared egress domain: {clean_host}"),
@@ -126,7 +135,7 @@ async fn handle_connection(
         } else if tel.measured_spend_usd + request_cost > policy.budget_cap_usd + f64::EPSILON {
             tel.budget_exceeded = true;
             tel.requests_blocked += 1;
-            (
+            Decision::Deny(
                 "HTTP/1.1 402 Payment Required",
                 "BUDGET_EXCEEDED",
                 format!(
@@ -137,20 +146,47 @@ async fn handle_connection(
         } else {
             tel.measured_spend_usd += request_cost;
             tel.requests_allowed += 1;
-            (
-                "HTTP/1.1 200 OK",
-                "PASS",
-                "allowed by repoforge proxy".to_string(),
-            )
+            Decision::Allow
         }
     };
 
-    let response = format!(
-        "{status_line}\r\nX-Repoforge-Verdict: {verdict_header}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    stream.write_all(response.as_bytes()).await?;
-    stream.shutdown().await?;
+    match decision {
+        Decision::Deny(status_line, verdict_header, body) => {
+            let response = format!(
+                "{status_line}\r\nX-Repoforge-Verdict: {verdict_header}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).await?;
+            stream.shutdown().await?;
+        }
+        Decision::Allow if is_connect => {
+            match TcpStream::connect(&target_authority).await {
+                Ok(mut upstream) => {
+                    stream
+                        .write_all(b"HTTP/1.1 200 Connection Established\r\nX-Repoforge-Verdict: PASS\r\n\r\n")
+                        .await?;
+                    let _ = tokio::io::copy_bidirectional(&mut stream, &mut upstream).await;
+                }
+                Err(e) => {
+                    let body = format!("upstream connect failed: {e}");
+                    let response = format!(
+                        "HTTP/1.1 502 Bad Gateway\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    stream.write_all(response.as_bytes()).await?;
+                }
+            }
+        }
+        Decision::Allow => {
+            let body = "allowed by repoforge proxy";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nX-Repoforge-Verdict: PASS\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).await?;
+            stream.shutdown().await?;
+        }
+    }
     Ok(())
 }
 
@@ -179,7 +215,6 @@ mod tests {
         .await
         .expect("start proxy");
 
-        // 1. Allowed domain within budget -> 200 PASS
         let r1 = send_raw(
             proxy.addr,
             "GET http://api.openai.com/v1/models HTTP/1.1\r\nHost: api.openai.com\r\n\r\n",
@@ -188,7 +223,6 @@ mod tests {
         assert!(r1.starts_with("HTTP/1.1 200 OK"));
         assert!(r1.contains("X-Repoforge-Verdict: PASS"));
 
-        // 2. Undeclared domain -> 403 EGRESS_VIOLATION
         let r2 = send_raw(
             proxy.addr,
             "GET http://evil.exfil.invalid/steal HTTP/1.1\r\nHost: evil.exfil.invalid\r\n\r\n",
@@ -197,7 +231,6 @@ mod tests {
         assert!(r2.starts_with("HTTP/1.1 403 Forbidden"));
         assert!(r2.contains("X-Repoforge-Verdict: EGRESS_VIOLATION"));
 
-        // 3. Second allowed call pushes spend to $0.60 > $0.50 -> 402 BUDGET_EXCEEDED
         let r3 = send_raw(
             proxy.addr,
             "POST http://api.openai.com/v1/chat/completions HTTP/1.1\r\nHost: api.openai.com\r\n\r\n",

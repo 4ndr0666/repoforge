@@ -5,11 +5,13 @@ category = "the-next-new-thing"
 subcategory = "agent_skill"
 episode = "2026-07-10"
 repo_url = "https://github.com/bradautomates/claude-video"
-commit_sha = "000000000000000000000000000000000000000d"
+commit_sha = "03ceb42f7fa2c4439aca01752118044baabffb8f"
 adapter = "agent_skill"
 os_matrix = ["linux", "macos", "windows"]
 required_env_keys = ["ANTHROPIC_API_KEY"]
-declared_egress_domains = ["api.anthropic.com"]
+declared_egress_domains = ["github.com", "api.anthropic.com"]
 budget_cap_usd = 0.25
-preflight_binaries = ["yt-dlp", "ffmpeg", "whisper"]
-notes = "Skill combining yt-dlp, ffmpeg, and Whisper (placeholder SHA — pin live upstream commit before Lane B run)"
+preflight_binaries = ["git", "yt-dlp", "ffmpeg", "whisper"]
+provision_cmd = ['sh', '-c', 'git init -q && git fetch --depth 1 https://github.com/bradautomates/claude-video.git 03ceb42f7fa2c4439aca01752118044baabffb8f && git checkout -q FETCH_HEAD']
+smoke_probe_cmd = ['sh', '-c', 'test "$(git rev-parse HEAD)" = "03ceb42f7fa2c4439aca01752118044baabffb8f" && test -n "$(ls -A)"']
+notes = "Skill combining yt-dlp, ffmpeg, and Whisper"

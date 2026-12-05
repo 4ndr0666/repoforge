@@ -5,11 +5,13 @@ category = "the-next-new-thing"
 subcategory = "agent_skill"
 episode = "2026-07-10"
 repo_url = "https://github.com/openai/codex-plugin-cc"
-commit_sha = "0000000000000000000000000000000000000009"
+commit_sha = "db52e28f4d9ded852ab3942cea316258ae4ef346"
 adapter = "agent_skill"
 os_matrix = ["linux", "macos", "windows"]
 required_env_keys = ["OPENAI_API_KEY"]
-declared_egress_domains = ["api.openai.com"]
+declared_egress_domains = ["github.com", "api.openai.com"]
 budget_cap_usd = 0.25
-preflight_binaries = []
-notes = "Codex second-opinion plugin inside Claude Code (placeholder SHA — pin live upstream commit before Lane B run)"
+preflight_binaries = ["git"]
+provision_cmd = ['sh', '-c', 'git init -q && git fetch --depth 1 https://github.com/openai/codex-plugin-cc.git db52e28f4d9ded852ab3942cea316258ae4ef346 && git checkout -q FETCH_HEAD']
+smoke_probe_cmd = ['sh', '-c', 'test "$(git rev-parse HEAD)" = "db52e28f4d9ded852ab3942cea316258ae4ef346" && test -n "$(ls -A)"']
+notes = "Codex second-opinion plugin inside Claude Code"

@@ -5,11 +5,13 @@ category = "the-next-new-thing"
 subcategory = "agent_skill"
 episode = "2026-07-10"
 repo_url = "https://github.com/MadsLorentzen/ai-job-search"
-commit_sha = "0000000000000000000000000000000000000001"
+commit_sha = "3de60409b24e11a2153086a5a626030ca96ceb2e"
 adapter = "agent_skill"
 os_matrix = ["linux", "macos", "windows"]
 required_env_keys = ["ANTHROPIC_API_KEY"]
-declared_egress_domains = ["api.anthropic.com"]
+declared_egress_domains = ["github.com", "api.anthropic.com"]
 budget_cap_usd = 0.25
-preflight_binaries = []
-notes = "Claude Code agent skill (placeholder SHA — pin live upstream commit before Lane B run)"
+preflight_binaries = ["git"]
+provision_cmd = ['sh', '-c', 'git init -q && git fetch --depth 1 https://github.com/MadsLorentzen/ai-job-search.git 3de60409b24e11a2153086a5a626030ca96ceb2e && git checkout -q FETCH_HEAD']
+smoke_probe_cmd = ['sh', '-c', 'test "$(git rev-parse HEAD)" = "3de60409b24e11a2153086a5a626030ca96ceb2e" && test -n "$(ls -A)"']
+notes = "Claude Code agent skill"

@@ -5,11 +5,13 @@ category = "the-next-new-thing"
 subcategory = "native_guarded"
 episode = "2026-07-10"
 repo_url = "https://github.com/Zackriya-Solutions/meetily"
-commit_sha = "0000000000000000000000000000000000000002"
+commit_sha = "2166bc6fe3ba585580f3f94b79cda7e7b91deb76"
 adapter = "native_guarded"
 os_matrix = ["linux", "macos", "windows"]
 required_env_keys = []
 declared_egress_domains = ["github.com"]
 budget_cap_usd = 0.00
-preflight_binaries = []
-notes = "Local private meeting transcription desktop app (placeholder SHA — pin live upstream commit before Lane B run)"
+preflight_binaries = ["git"]
+provision_cmd = ['sh', '-c', 'git init -q && git fetch --depth 1 https://github.com/Zackriya-Solutions/meetily.git 2166bc6fe3ba585580f3f94b79cda7e7b91deb76 && git checkout -q FETCH_HEAD']
+smoke_probe_cmd = ['sh', '-c', 'test "$(git rev-parse HEAD)" = "2166bc6fe3ba585580f3f94b79cda7e7b91deb76" && test -n "$(ls -A)"']
+notes = "Local private meeting transcription desktop app"
