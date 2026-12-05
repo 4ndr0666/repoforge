@@ -144,27 +144,43 @@ impl LiveTrySession {
         let proxy_url = format!("http://{}", proxy.addr);
         let extra_env = build_language_env(manifest.adapter, &sandbox.paths, &proxy_url);
 
-        if manifest.adapter != AdapterKind::ReferenceOnly {
-            if let Some(cmd) = &manifest.provision_cmd {
-                if let Some((prog, args)) = cmd.split_first() {
-                    let out = sandbox
-                        .run_command(prog, args, &extra_env)
-                        .map_err(|e| format!("provision spawn error: {e}"))?;
-                    if !out.status.success() {
-                        proxy.shutdown();
-                        let _ = sandbox.teardown();
-                        return Err(format!(
-                            "FAIL_INSTALL: provision exited {:?}: {}",
-                            out.status.code(),
-                            String::from_utf8_lossy(&out.stderr).trim()
-                        ));
-                    }
+        if manifest.adapter == AdapterKind::ReferenceOnly {
+            let repo_git = format!("{}.git", manifest.repo_url.trim_end_matches(".git"));
+            let fetch_cmd = format!(
+                "git init -q && git fetch --depth 1 '{}' '{}' && git checkout -q FETCH_HEAD",
+                repo_git, manifest.commit_sha
+            );
+            let out = sandbox
+                .run_command("sh", &["-c".to_string(), fetch_cmd], &extra_env)
+                .map_err(|e| format!("reference checkout error: {e}"))?;
+            if !out.status.success() {
+                proxy.shutdown();
+                let _ = sandbox.teardown();
+                return Err(format!(
+                    "FAIL_INSTALL: reference checkout exited {:?}: {}",
+                    out.status.code(),
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ));
+            }
+        } else if let Some(cmd) = &manifest.provision_cmd {
+            if let Some((prog, args)) = cmd.split_first() {
+                let out = sandbox
+                    .run_command(prog, args, &extra_env)
+                    .map_err(|e| format!("provision spawn error: {e}"))?;
+                if !out.status.success() {
+                    proxy.shutdown();
+                    let _ = sandbox.teardown();
+                    return Err(format!(
+                        "FAIL_INSTALL: provision exited {:?}: {}",
+                        out.status.code(),
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    ));
                 }
             }
         }
 
         let isolated_shell_cmd = format!(
-            "env -i HOME='{}' XDG_CONFIG_HOME='{}' XDG_DATA_HOME='{}' XDG_CACHE_HOME='{}' TMPDIR='{}' HTTP_PROXY='{}' HTTPS_PROXY='{}' PATH=\"$PATH\" bash -c 'cd \"{}\" && exec bash'",
+            "env -i TERM=\"${{TERM:-xterm-256color}}\" HOME='{}' XDG_CONFIG_HOME='{}' XDG_DATA_HOME='{}' XDG_CACHE_HOME='{}' TMPDIR='{}' HTTP_PROXY='{}' HTTPS_PROXY='{}' PATH=\"$PATH\" bash -c 'cd \"{}\" && exec bash'",
             sandbox.paths.home.display(),
             sandbox.paths.xdg_config.display(),
             sandbox.paths.xdg_data.display(),

@@ -673,11 +673,22 @@ async function refreshSessions() {
     const div = document.createElement('div');
     div.className = 'session-item';
     div.innerHTML = `
-      <div><strong>${s.manifest_id}</strong> (${s.adapter}) · proxy <code>${s.proxy_url}</code></div>
+      <div><strong>${s.manifest_id}</strong> (${s.adapter}) · Egress Proxy (HTTP_PROXY): <code>${s.proxy_url}</code></div>
       <div class="session-cmd">${s.isolated_shell_cmd}</div>
-      <button class="btn-chamfer btn-destructive" type="button">DESTROY SESSION</button>
+      <div style="display:flex;gap:8px;margin-top:6px;">
+        <button class="btn-chamfer copy-cmd-btn" style="width:auto;padding:6px 12px;font-size:11px;" type="button">COPY SHELL CMD</button>
+        <button class="btn-chamfer btn-destructive destroy-btn" type="button">DESTROY SESSION</button>
+      </div>
     `;
-    div.querySelector('button').addEventListener('click', async () => {
+    const copyBtn = div.querySelector('.copy-cmd-btn');
+    copyBtn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(s.isolated_shell_cmd);
+        copyBtn.textContent = 'COPIED';
+        setTimeout(() => { copyBtn.textContent = 'COPY SHELL CMD'; }, 1500);
+      } catch (e) {}
+    });
+    div.querySelector('.destroy-btn').addEventListener('click', async () => {
       const res = await fetch('/api/try/stop', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

@@ -89,8 +89,10 @@ impl SandboxRun {
 
     pub fn create(state_dir: &Path, manifest_id: &str) -> Result<Self, SandboxError> {
         let run_id = Uuid::new_v4().to_string();
-        let journals_dir = state_dir.join("journals");
-        let runs_dir = state_dir.join("runs");
+        fs::create_dir_all(state_dir)?;
+        let abs_state = fs::canonicalize(state_dir)?;
+        let journals_dir = abs_state.join("journals");
+        let runs_dir = abs_state.join("runs");
         fs::create_dir_all(&journals_dir)?;
         fs::create_dir_all(&runs_dir)?;
 

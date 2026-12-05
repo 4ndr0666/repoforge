@@ -1,5 +1,6 @@
 /target/
 /.4ndr0/
+/.repoforge-state/
 **/*.rs.bk
 *.tmp
 *.bak
