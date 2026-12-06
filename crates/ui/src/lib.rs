@@ -405,8 +405,11 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>REPOFORGE · 3lectric 6lass Verification Plate</title>
+<title>RepoForge · 3lectric 6lass Verification Plate</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.ico">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cinzel+Decorative:wght@700;900&family=JetBrains+Mono:wght@400;500;600;700&family=Orbitron:wght@500;600;700&display=swap" rel="stylesheet">
 <style>
   :root {
     /* 3LG-UI-001 v1.0 Canonical Material Tokens */
@@ -432,16 +435,21 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
     --success: #78B99A;
 
     /* 3LG-UI-001 v1.0 Typography Roles */
-    --font-brand: "Cinzel Decorative", Georgia, serif;
+    --font-brand: "Cinzel Decorative", "Cinzel", Georgia, serif;
     --font-display: "Orbitron", "JetBrains Mono", sans-serif;
     --font-data: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+    /* Non-repeating horizontal brushed titanium alloy grain (zero external requests) */
+    --brushed-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='640' height='256'%3E%3Cfilter id='b'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.006 0.72' numOctaves='3' seed='11' stitchTiles='stitch'/%3E%3CfeColorMatrix type='matrix' values='0 0 0 0 0.80  0 0 0 0 0.87  0 0 0 0 0.91  0 0 0 0.13 0'/%3E%3C/filter%3E%3Crect width='640' height='256' filter='url(%23b)'/%3E%3C/svg%3E");
   }
 
   * {
     box-sizing: border-box;
-    transition: color 130ms ease-in-out, border-color 130ms ease-in-out,
-                background-color 130ms ease-in-out, box-shadow 130ms ease-in-out,
-                opacity 130ms ease-in-out;
+  }
+
+  button, input, .repo-slot {
+    transition: color 120ms ease-in-out, background-color 120ms ease-in-out,
+                filter 130ms ease-in-out, opacity 120ms ease-in-out;
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -451,530 +459,977 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
   html, body {
     margin: 0;
     min-height: 100vh;
-    background-color: var(--metal-900);
-    /* Continuous horizontal brushed alloy substrate (2-5% luminance variance, subordinate to content) */
+    background-color: #060a0d;
     background-image:
-      repeating-linear-gradient(
-        0deg,
-        rgba(214, 224, 227, 0.018) 0px,
-        rgba(214, 224, 227, 0.018) 1px,
-        transparent 1px,
-        transparent 3px
-      ),
-      repeating-linear-gradient(
-        0deg,
-        rgba(0, 0, 0, 0.14) 0px,
-        transparent 2px,
-        transparent 7px
-      ),
-      linear-gradient(180deg, #101920 0%, var(--metal-900) 42%, #0a1014 100%);
+      var(--brushed-grain),
+      radial-gradient(ellipse 85% 55% at 50% 0%, rgba(44, 66, 78, 0.45), transparent 72%),
+      linear-gradient(125deg, #0b1217 0%, #17242d 28%, #0c141a 56%, #192831 84%, #090f14 100%);
+    background-attachment: fixed;
     color: var(--text-primary);
     font-family: var(--font-data);
     font-size: 13px;
-    line-height: 1.5;
+    line-height: 1.48;
+    overflow-x: hidden;
   }
 
-  /* Main chassis plate — 14px chamfer, 1px cut edge */
+  /* =========================================================================
+     PERIMETER ARMOR FRAME (Sparse outer circuit traces & machined bezel)
+     Strictly outside reading areas per 3LG-UI-001 §2
+     ========================================================================= */
+  .armor-shell {
+    position: relative;
+    min-height: 100vh;
+    width: 100%;
+    padding: 16px 28px 20px;
+  }
+
+  .perimeter-traces {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  /* =========================================================================
+     TRUE 8-SIDED 45° CHAMFERED BORDER ENGINE (::before frame + ::after plate)
+     Never clips diagonal corners!
+     ========================================================================= */
+  .chamfer-box {
+    position: relative;
+    z-index: 1;
+    isolation: isolate;
+    --c: 10px;
+    --bw: 1px;
+    --frame: linear-gradient(155deg, #5c717d 0%, #2a3942 48%, #162026 100%);
+    --plate: var(--brushed-grain), linear-gradient(160deg, #16232b 0%, #0e171d 52%, #0a1116 100%);
+  }
+
+  .chamfer-box::before,
+  .chamfer-box::after {
+    content: "";
+    position: absolute;
+    pointer-events: none;
+  }
+
+  .chamfer-box::before {
+    inset: 0;
+    z-index: -2;
+    background: var(--frame);
+    clip-path: polygon(
+      var(--c) 0, calc(100% - var(--c)) 0,
+      100% var(--c), 100% calc(100% - var(--c)),
+      calc(100% - var(--c)) 100%, var(--c) 100%,
+      0 calc(100% - var(--c)), 0 var(--c)
+    );
+  }
+
+  .chamfer-box::after {
+    inset: var(--bw);
+    z-index: -1;
+    background: var(--plate);
+    clip-path: polygon(
+      calc(var(--c) - var(--bw) * 0.42) 0, calc(100% - var(--c) + var(--bw) * 0.42) 0,
+      100% calc(var(--c) - var(--bw) * 0.42), 100% calc(100% - var(--c) + var(--bw) * 0.42),
+      calc(100% - var(--c) + var(--bw) * 0.42) 100%, calc(var(--c) - var(--bw) * 0.42) 100%,
+      0 calc(100% - var(--c) + var(--bw) * 0.42), 0 calc(var(--c) - var(--bw) * 0.42)
+    );
+    box-shadow: inset 0 1px 0 rgba(214, 224, 227, 0.11), inset 0 -1px 0 rgba(0, 0, 0, 0.85);
+  }
+
+  /* Main Chassis Plate (14px chamfer) */
   .chassis {
-    max-width: 1380px;
-    margin: 14px auto 28px;
-    padding: 18px 22px 24px;
-    background: rgba(13, 20, 25, 0.72);
-    border: 1px solid var(--metal-700);
-    box-shadow:
-      inset 0 1px 0 rgba(154, 167, 172, 0.10),
-      inset 0 -1px 0 rgba(0, 0, 0, 0.85);
-    clip-path: polygon(14px 0, calc(100% - 14px) 0, 100% 14px, 100% calc(100% - 14px), calc(100% - 14px) 100%, 14px 100%, 0 calc(100% - 14px), 0 14px);
+    position: relative;
+    z-index: 1;
+    max-width: 1864px;
+    margin: 0 auto;
+    padding: 16px 22px 20px;
+    --c: 14px;
+    --bw: 1.5px;
+    --frame: linear-gradient(150deg, #627885 0%, #2c3c46 35%, #19252c 70%, #445864 100%);
+    --plate: var(--brushed-grain),
+      radial-gradient(ellipse 90% 60% at 50% 8%, rgba(36, 56, 68, 0.58), transparent 68%),
+      linear-gradient(135deg, #121d24 0%, #0d151b 45%, #16242d 82%, #0b1217 100%);
+    filter: drop-shadow(0 0 24px rgba(0, 0, 0, 0.78));
   }
 
-  /* 1. Header Rail */
+  /* Machined corner rivets helper */
+  .rivet {
+    position: absolute;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 32% 32%, #7f94a0 0%, #2f3e47 55%, #090e12 100%);
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.82);
+    pointer-events: none;
+    z-index: 3;
+  }
+  .rivet.tl { top: 9px; left: 9px; }
+  .rivet.tr { top: 9px; right: 9px; }
+  .rivet.bl { bottom: 9px; left: 9px; }
+  .rivet.br { bottom: 9px; right: 9px; }
+
+  /* =========================================================================
+     1. HEADER RAIL (10px chamfer)
+     ========================================================================= */
   .header-plate {
-    display: flex; align-items: center; justify-content: space-between; gap: 16px;
-    padding: 12px 18px; margin-bottom: 18px;
-    background: var(--metal-950);
-    border: 1px solid var(--metal-700);
-    box-shadow:
-      inset 0 2px 6px rgba(0, 0, 0, 0.9),
-      inset 0 -1px 0 rgba(154, 167, 172, 0.08);
-    clip-path: polygon(10px 0, calc(100% - 10px) 0, 100% 10px, 100% calc(100% - 10px), calc(100% - 10px) 100%, 10px 100%, 0 calc(100% - 10px), 0 10px);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 18px;
+    padding: 11px 20px;
+    margin-bottom: 16px;
+    --c: 10px;
+    --bw: 1.5px;
+    --frame: linear-gradient(180deg, #5c717e 0%, #28363e 55%, #151e24 100%);
+    --plate: var(--brushed-grain),
+      linear-gradient(180deg, #131e26 0%, #0a1015 62%, #0f181f 100%);
   }
 
-  .brand { display: flex; align-items: center; gap: 14px; }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    min-width: 0;
+  }
 
   .glyph-well {
-    width: 48px; height: 48px; display: grid; place-items: center;
-    background: var(--metal-950);
-    border: 1px solid var(--emitter-shadow);
-    box-shadow:
-      inset 0 2px 8px rgba(0, 0, 0, 0.95),
-      inset 0 0 10px rgba(21, 255, 255, 0.16);
-    clip-path: polygon(6px 0, calc(100% - 6px) 0, 100% 6px, 100% calc(100% - 6px), calc(100% - 6px) 100%, 6px 100%, 0 calc(100% - 6px), 0 6px);
+    width: 52px;
+    height: 52px;
+    flex-shrink: 0;
+    display: grid;
+    place-items: center;
+    --c: 8px;
+    --bw: 1.5px;
+    --frame: linear-gradient(145deg, var(--emitter) 0%, var(--emitter-shadow) 65%, #1c2b33 100%);
+    --plate: radial-gradient(circle at 50% 50%, rgba(21, 255, 255, 0.16) 0%, #070d11 72%);
+    filter: drop-shadow(0 0 6px rgba(21, 255, 255, 0.36));
   }
 
-  .glyph-svg { width: 38px; height: 38px; filter: drop-shadow(0 0 2px rgba(21, 255, 255, 0.45)); }
-  .glyph-ring-1 { transform-origin: 64px 64px; animation: slow-spin 30s linear infinite; }
-  .glyph-ring-2 { transform-origin: 64px 64px; animation: slow-spin 20s linear infinite reverse; }
-  @keyframes slow-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+  .glyph-svg {
+    width: 44px;
+    height: 44px;
+    display: block;
+    filter: drop-shadow(0 0 4px rgba(21, 255, 255, 0.58));
+  }
 
-  /* Brand wordmark ONLY: Cinzel Decorative */
+  /* 3LG-UI-001 §5: Cinzel Decorative on RepoForge wordmark ONLY */
   .brand-title {
-    font-family: var(--font-brand);
-    font-size: 22px;
-    font-weight: 700;
-    letter-spacing: 0.14em;
-    color: var(--emitter);
-    text-shadow: 0 0 8px rgba(0, 102, 107, 0.85);
     margin: 0;
-    line-height: 1.1;
+    font-family: var(--font-brand);
+    font-size: 31px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    line-height: 1.05;
+    color: var(--emitter);
+    text-shadow:
+      0 0 2px rgba(143, 255, 255, 0.85),
+      0 0 12px rgba(21, 255, 255, 0.48),
+      0 2px 4px rgba(0, 0, 0, 0.9);
   }
+
   .brand-sub {
+    margin-top: 3px;
     font-family: var(--font-data);
     font-size: 11px;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.13em;
     color: var(--text-secondary);
-    margin-top: 3px;
+    text-transform: uppercase;
   }
 
-  .header-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .header-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    flex-shrink: 0;
+  }
 
   .telemetry-chip {
-    padding: 6px 12px;
-    background: var(--metal-850);
-    border: 1px solid var(--metal-700);
-    box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.85);
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 8px 14px;
     font-family: var(--font-display);
     font-size: 11px;
-    letter-spacing: 0.1em;
-    color: var(--text-secondary);
-    clip-path: polygon(5px 0, calc(100% - 5px) 0, 100% 5px, 100% calc(100% - 5px), calc(100% - 5px) 100%, 5px 100%, 0 calc(100% - 5px), 0 5px);
+    letter-spacing: 0.11em;
+    color: var(--text-primary);
+    --c: 6px;
+    --bw: 1px;
+    --frame: linear-gradient(160deg, #566b77 0%, #24323a 100%);
+    --plate: var(--brushed-grain), linear-gradient(180deg, #131f27 0%, #090e12 100%);
   }
-  .telemetry-chip strong { color: var(--emitter); font-weight: 700; }
 
-  /* Two-column layout */
-  .workstation { display: grid; grid-template-columns: 0.96fr 1.04fr; gap: 18px; align-items: stretch; }
-  @media (max-width: 1024px) { .workstation { grid-template-columns: 1fr; } }
+  .telemetry-chip strong {
+    color: var(--emitter);
+    font-weight: 700;
+    text-shadow: 0 0 6px rgba(21, 255, 255, 0.48);
+  }
 
-  /* Structural display headers: Orbitron */
+  /* =========================================================================
+     2. TWO-COLUMN WORKSTATION GRID
+     ========================================================================= */
+  .workstation {
+    display: grid;
+    grid-template-columns: minmax(520px, 1.02fr) minmax(560px, 0.98fr);
+    gap: 18px;
+    align-items: start;
+  }
+
+  @media (max-width: 1160px) {
+    .workstation { grid-template-columns: 1fr; }
+  }
+
   .panel-label {
-    font-family: var(--font-display);
-    font-size: 11px;
-    font-weight: 600;
-    letter-spacing: 0.16em;
-    text-transform: uppercase;
-    color: var(--text-secondary);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
     margin: 0 0 10px 2px;
-    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    font-family: var(--font-display);
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.15em;
+    color: var(--metal-100);
+    text-transform: uppercase;
   }
+
   .panel-label .active-tag {
     font-family: var(--font-data);
+    font-size: 10.5px;
     color: var(--emitter);
-    letter-spacing: 0.04em;
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    letter-spacing: 0.08em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
-  /* 2. Asset Region — Repository Grid (Data Card: 7px chamfer, 1px border, cold inactive) */
-  .repo-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-  @media (max-width: 640px) { .repo-grid { grid-template-columns: 1fr; } }
+  /* =========================================================================
+     LEFT COLUMN: PINNED REPOSITORY SLOTS (7px chamfer cards)
+     ========================================================================= */
+  .repo-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
 
+  @media (max-width: 680px) {
+    .repo-grid { grid-template-columns: 1fr; }
+  }
+
+  /* Cold inactive brushed-metal card at rest; cyan groove on hover & active */
   .repo-slot {
     position: relative;
+    padding: 11px 13px 10px;
     cursor: pointer;
-    padding: 12px 14px;
-    background: var(--metal-950);
-    border: 1px solid var(--groove-cold);
-    box-shadow:
-      inset 0 2px 6px rgba(0, 0, 0, 0.92),
-      inset 0 -1px 0 rgba(154, 167, 172, 0.05);
-    clip-path: polygon(7px 0, calc(100% - 7px) 0, 100% 7px, 100% calc(100% - 7px), calc(100% - 7px) 100%, 7px 100%, 0 calc(100% - 7px), 0 7px);
-    color: var(--text-secondary);
-    user-select: none;
     outline: none;
+    --c: 7px;
+    --bw: 1px;
+    --frame: linear-gradient(155deg, #546873 0%, #26353e 52%, #141e24 100%);
+    --plate: var(--brushed-grain),
+      linear-gradient(155deg, #15222a 0%, #0d161c 55%, #091015 100%);
   }
 
-  .repo-slot:hover,
+  .repo-slot:hover {
+    --frame: linear-gradient(155deg, rgba(21, 255, 255, 0.85) 0%, #008288 60%, rgba(21, 255, 255, 0.52) 100%);
+    --plate: var(--brushed-grain),
+      linear-gradient(155deg, #162932 0%, #0d1a22 58%, #0a1319 100%);
+    filter: drop-shadow(0 0 6px rgba(21, 255, 255, 0.30));
+  }
+
   .repo-slot:focus-visible {
-    border-color: var(--emitter-shadow);
-    box-shadow:
-      inset 0 2px 8px rgba(0, 0, 0, 0.94),
-      inset 0 0 10px rgba(0, 102, 107, 0.35);
-    color: var(--text-primary);
-  }
-  .repo-slot:hover .repo-id,
-  .repo-slot:focus-visible .repo-id {
-    color: var(--emitter-hi);
+    --frame: var(--emitter);
+    filter: drop-shadow(0 0 6px rgba(21, 255, 255, 0.45));
   }
 
-  /* Single active item in selection group carries the recessed #15FFFF groove emitter */
+  /* Single active emitter card per selection group */
   .repo-slot.active {
-    background: #071015;
-    border-color: var(--emitter);
-    box-shadow:
-      inset 0 2px 10px rgba(0, 0, 0, 0.95),
-      inset 0 0 12px rgba(21, 255, 255, 0.22),
-      inset 0 1px 0 rgba(143, 255, 255, 0.45);
-    color: var(--text-primary);
+    --bw: 1.5px;
+    --frame: linear-gradient(145deg, var(--emitter-hi) 0%, var(--emitter) 42%, #00a8b0 85%, var(--emitter) 100%);
+    --plate: var(--brushed-grain),
+      radial-gradient(ellipse 90% 80% at 35% 15%, rgba(21, 255, 255, 0.14), transparent 72%),
+      linear-gradient(155deg, #10262f 0%, #0a1820 60%, #081218 100%);
+    filter: drop-shadow(0 0 7px rgba(21, 255, 255, 0.45));
   }
 
   .repo-id {
     font-family: var(--font-data);
     font-size: 13px;
-    font-weight: 700;
-    color: var(--text-primary);
-    margin-bottom: 6px;
-    word-break: break-word;
+    font-weight: 600;
+    color: var(--metal-100);
+    margin: 0 0 6px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
+
   .repo-slot.active .repo-id {
     color: var(--emitter);
-    text-shadow: 0 0 4px rgba(0, 102, 107, 0.9);
+    text-shadow: 0 0 8px rgba(21, 255, 255, 0.45);
   }
 
-  .capsule-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
-  /* Badge: 3px chamfer, hairline border, cold when inactive */
+  .capsule-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 6px;
+  }
+
   .capsule {
+    position: relative;
+    display: inline-block;
+    padding: 2px 7px;
     font-family: var(--font-data);
     font-size: 10px;
+    font-weight: 500;
     letter-spacing: 0.05em;
+    color: var(--text-primary);
     text-transform: uppercase;
-    padding: 2px 7px;
-    background: var(--metal-900);
-    border: 1px solid var(--metal-700);
-    color: var(--text-secondary);
-    clip-path: polygon(3px 0, calc(100% - 3px) 0, 100% 3px, 100% calc(100% - 3px), calc(100% - 3px) 100%, 3px 100%, 0 calc(100% - 3px), 0 3px);
+    --c: 3px;
+    --bw: 1px;
+    --frame: #3f525d;
+    --plate: #0a1116;
   }
+
   .repo-slot.active .capsule {
-    border-color: var(--emitter-shadow);
-    color: var(--emitter-hi);
-    box-shadow: inset 0 0 5px rgba(21, 255, 255, 0.14);
+    --frame: #008288;
+    --plate: #08151c;
+    color: var(--metal-100);
   }
 
-  .repo-meta-line { font-size: 11px; color: var(--text-disabled); }
-  .repo-slot.active .repo-meta-line { color: var(--text-secondary); }
+  .repo-price {
+    font-family: var(--font-data);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--metal-100);
+    margin-bottom: 2px;
+  }
 
-  /* 3. Right Column — Major Panel (10px chamfer, 1px border) */
-  .right-column { display: flex; flex-direction: column; min-height: 760px; }
+  .repo-meta-line {
+    font-family: var(--font-data);
+    font-size: 10.5px;
+    color: var(--text-secondary);
+    letter-spacing: 0.03em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .repo-slot.active .repo-meta-line {
+    color: #9fd3d8;
+  }
+
+  /* =========================================================================
+     RIGHT COLUMN: MAJOR INSPECTOR / WORKBENCH PLATE (10px chamfer)
+     ========================================================================= */
+  .right-column {
+    position: sticky;
+    top: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
 
   .inspector-plate {
-    flex: 1; display: flex; flex-direction: column; padding: 16px 18px;
-    background: var(--metal-850);
-    border: 1px solid var(--metal-700);
-    box-shadow:
-      inset 0 2px 8px rgba(0, 0, 0, 0.9),
-      inset 0 -1px 0 rgba(154, 167, 172, 0.07);
-    clip-path: polygon(10px 0, calc(100% - 10px) 0, 100% 10px, 100% calc(100% - 10px), calc(100% - 10px) 100%, 10px 100%, 0 calc(100% - 10px), 0 10px);
+    padding: 16px 18px 18px;
+    --c: 10px;
+    --bw: 1.5px;
+    --frame: linear-gradient(155deg, #5d727e 0%, #2a3a43 48%, #162128 100%);
+    --plate: var(--brushed-grain),
+      linear-gradient(160deg, #16232b 0%, #0e171d 48%, #0a1116 100%);
   }
 
-  .mode-view { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+  .mode-view { display: flex; flex-direction: column; }
   .hidden { display: none !important; }
 
-  /* Selected repository name: JetBrains Mono (Cinzel is wordmark-only per 3LG-UI-001 §5) */
   .insp-title {
+    margin: 4px 0 12px;
     font-family: var(--font-data);
-    font-size: 15px;
+    font-size: 17px;
     font-weight: 700;
-    letter-spacing: 0.04em;
     color: var(--emitter);
-    margin: 0 0 12px;
+    text-shadow: 0 0 10px rgba(21, 255, 255, 0.40);
+    letter-spacing: 0.02em;
+    word-break: break-word;
   }
 
-  .kv-table { width: 100%; border-collapse: collapse; margin-bottom: 14px; font-size: 12px; }
-  .kv-table tr { border-bottom: 1px solid rgba(38, 52, 59, 0.45); }
-  .kv-table td { padding: 5px 4px; vertical-align: top; }
+  .kv-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-bottom: 14px;
+    font-size: 12.5px;
+  }
+
+  .kv-table td {
+    padding: 4.5px 0;
+    border-bottom: 1px solid rgba(64, 84, 95, 0.28);
+    vertical-align: top;
+  }
+
+  .kv-table tr:last-child td { border-bottom: none; }
+
   .kv-table td:first-child {
+    width: 148px;
     color: var(--text-secondary);
     text-transform: uppercase;
-    font-size: 10px;
-    letter-spacing: 0.12em;
-    width: 132px;
-  }
-  .kv-table td:last-child { color: var(--metal-100); word-break: break-all; }
-
-  .action-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-
-  /* Debossed Chamfered Buttons (5px chamfer, 1px groove, cold default, recessed cyan on active/hover) */
-  .btn-chamfer {
-    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-    padding: 9px 14px;
-    background: var(--metal-950);
-    color: var(--text-primary);
-    font-family: var(--font-data);
     font-size: 11px;
-    font-weight: 700;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
-    border: 1px solid var(--metal-700);
-    box-shadow:
-      inset 0 2px 6px rgba(0, 0, 0, 0.9),
-      inset 0 -1px 0 rgba(154, 167, 172, 0.08);
-    clip-path: polygon(5px 0, calc(100% - 5px) 0, 100% 5px, 100% calc(100% - 5px), calc(100% - 5px) 100%, 5px 100%, 0 calc(100% - 5px), 0 5px);
+    letter-spacing: 0.09em;
+    padding-top: 5px;
+  }
+
+  .kv-table td:last-child {
+    color: var(--metal-100);
+    word-break: break-all;
+  }
+
+  /* =========================================================================
+     HARDWARE CHAMFERED BUTTONS (5px chamfer, cold inactive, cyan/crimson active)
+     ========================================================================= */
+  .action-pair {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+    margin-bottom: 14px;
+  }
+
+  .btn-chamfer {
+    position: relative;
+    z-index: 1;
+    isolation: isolate;
+    border: none;
+    background: transparent;
+    padding: 10px 14px;
     cursor: pointer;
+    font-family: var(--font-display);
+    font-size: 11.5px;
+    font-weight: 600;
+    letter-spacing: 0.11em;
+    text-transform: uppercase;
+    color: var(--metal-100);
     white-space: nowrap;
-    outline: none;
+    --c: 5px;
+    --bw: 1.5px;
+    --frame: linear-gradient(160deg, #5a707c 0%, #2a3942 55%, #182329 100%);
+    --plate: var(--brushed-grain), linear-gradient(180deg, #18262f 0%, #0d161c 55%, #091015 100%);
   }
-  .btn-chamfer:hover:not(:disabled),
-  .btn-chamfer:focus-visible:not(:disabled) {
-    border-color: var(--emitter);
-    color: var(--emitter-hi);
-    box-shadow:
-      inset 0 2px 8px rgba(0, 0, 0, 0.92),
-      inset 0 0 12px rgba(21, 255, 255, 0.22);
+
+  .btn-chamfer::before,
+  .btn-chamfer::after {
+    content: "";
+    position: absolute;
+    pointer-events: none;
   }
-  .btn-chamfer.btn-primary {
-    border-color: var(--emitter-shadow);
+
+  .btn-chamfer::before {
+    inset: 0;
+    z-index: -2;
+    background: var(--frame);
+    clip-path: polygon(
+      var(--c) 0, calc(100% - var(--c)) 0,
+      100% var(--c), 100% calc(100% - var(--c)),
+      calc(100% - var(--c)) 100%, var(--c) 100%,
+      0 calc(100% - var(--c)), 0 var(--c)
+    );
+  }
+
+  .btn-chamfer::after {
+    inset: var(--bw);
+    z-index: -1;
+    background: var(--plate);
+    clip-path: polygon(
+      calc(var(--c) - var(--bw) * 0.42) 0, calc(100% - var(--c) + var(--bw) * 0.42) 0,
+      100% calc(var(--c) - var(--bw) * 0.42), 100% calc(100% - var(--c) + var(--bw) * 0.42),
+      calc(100% - var(--c) + var(--bw) * 0.42) 100%, calc(var(--c) - var(--bw) * 0.42) 100%,
+      0 calc(100% - var(--c) + var(--bw) * 0.42), 0 calc(var(--c) - var(--bw) * 0.42)
+    );
+    box-shadow: inset 0 1px 0 rgba(214, 224, 227, 0.12), inset 0 -1px 0 rgba(0, 0, 0, 0.85);
+  }
+
+  .btn-chamfer:hover:not(:disabled) {
+    --frame: linear-gradient(145deg, var(--emitter-hi) 0%, var(--emitter) 55%, #008b92 100%);
     color: var(--emitter);
-    box-shadow:
-      inset 0 2px 8px rgba(0, 0, 0, 0.92),
-      inset 0 0 10px rgba(21, 255, 255, 0.14);
+    filter: drop-shadow(0 0 5px rgba(21, 255, 255, 0.35));
   }
+
+  .btn-chamfer:focus-visible {
+    outline: none;
+    --frame: var(--emitter);
+    filter: drop-shadow(0 0 6px rgba(21, 255, 255, 0.55));
+  }
+
+  .btn-chamfer:active:not(:disabled) {
+    filter: brightness(0.92);
+  }
+
   .btn-chamfer:disabled {
+    cursor: not-allowed;
     color: var(--text-disabled);
-    border-color: var(--groove-cold);
-    opacity: 0.55;
+    --frame: #243138;
+    --plate: #0a1015;
+    filter: none;
+  }
+
+  /* Active Cyan Emitter Button (e.g., VERIFY, RUN, OPEN TERMINAL, COPY SHELL CMD) */
+  .btn-primary {
+    color: var(--emitter);
+    --frame: linear-gradient(145deg, var(--emitter-hi) 0%, var(--emitter) 50%, #008b92 100%);
+    --plate: var(--brushed-grain),
+      radial-gradient(ellipse 80% 70% at 50% 0%, rgba(21, 255, 255, 0.17), transparent 72%),
+      linear-gradient(180deg, #0e252e 0%, #08171e 100%);
+    filter: drop-shadow(0 0 5px rgba(21, 255, 255, 0.36));
+  }
+
+  .btn-primary:hover:not(:disabled) {
+    color: #ffffff;
+    filter: drop-shadow(0 0 8px rgba(21, 255, 255, 0.58));
+  }
+
+  /* Destructive Crimson Emitter Button (GC ORPHANS, DESTROY SESSION) */
+  .btn-destructive {
+    color: #ff4b78;
+    --frame: linear-gradient(145deg, #ff5d87 0%, var(--danger) 55%, #7e1330 100%);
+    --plate: var(--brushed-grain),
+      radial-gradient(ellipse 80% 70% at 50% 0%, rgba(227, 38, 85, 0.20), transparent 72%),
+      linear-gradient(180deg, #210e15 0%, #14090d 100%);
+    filter: drop-shadow(0 0 4px rgba(227, 38, 85, 0.35));
+  }
+
+  .btn-destructive:hover:not(:disabled) {
+    color: #ff9bb4;
+    --frame: #ff5b86;
+    filter: drop-shadow(0 0 7px rgba(227, 38, 85, 0.55));
+  }
+
+  .btn-sm {
+    padding: 7px 12px;
+    font-size: 10.5px;
+    letter-spacing: 0.09em;
+  }
+
+  .btn-ghost {
+    border: 1px solid #354650;
+    background: linear-gradient(180deg, #142027 0%, #0a1015 100%);
+    color: var(--text-secondary);
+    padding: 4px 10px;
+    cursor: pointer;
+    font-family: var(--font-data);
+    font-size: 10.5px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+
+  .btn-ghost:hover:not(:disabled) {
+    border-color: var(--emitter);
+    color: var(--emitter);
+  }
+
+  .btn-ghost:disabled {
+    opacity: 0.4;
     cursor: not-allowed;
   }
 
-  .btn-sm { padding: 6px 10px; font-size: 10px; letter-spacing: 0.08em; }
-
-  .btn-ghost {
-    background: var(--metal-950);
-    border: 1px solid var(--metal-700);
-    color: var(--text-secondary);
-    padding: 3px 8px;
-    font-size: 10px;
-    cursor: pointer;
-    font-family: var(--font-data);
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-    clip-path: polygon(3px 0, calc(100% - 3px) 0, 100% 3px, 100% calc(100% - 3px), calc(100% - 3px) 100%, 3px 100%, 0 calc(100% - 3px), 0 3px);
-  }
-  .btn-ghost:hover:not(:disabled),
-  .btn-ghost:focus-visible:not(:disabled) { border-color: var(--emitter); color: var(--emitter); outline: none; }
-  .btn-ghost.active-sort { border-color: var(--emitter); color: var(--emitter); box-shadow: inset 0 0 8px rgba(21, 255, 255, 0.16); }
-  .btn-ghost:disabled { color: var(--text-disabled); opacity: 0.45; cursor: not-allowed; }
-
-  .btn-destructive {
-    background: var(--metal-950);
-    color: var(--danger);
-    border-color: rgba(227, 38, 85, 0.65);
-    box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.92), inset 0 0 8px rgba(227, 38, 85, 0.12);
-  }
-  .btn-destructive:hover:not(:disabled),
-  .btn-destructive:focus-visible:not(:disabled) {
-    border-color: var(--danger);
-    color: var(--metal-100);
-    box-shadow: inset 0 0 12px rgba(227, 38, 85, 0.35);
+  .btn-ghost.active-sort {
+    border-color: var(--emitter);
+    color: var(--emitter);
+    background: rgba(21, 255, 255, 0.09);
   }
 
-  /* 4. Output Region — Recessed stdout well */
+  /* =========================================================================
+     EVIDENCE CONSOLE WELL & LIVE WORKBENCH STDOUT RECESS
+     ========================================================================= */
   .console-well {
-    margin-top: 14px; flex: 1; padding: 12px 14px;
-    background: var(--metal-950);
-    border: 1px solid var(--groove-cold);
-    box-shadow: inset 0 3px 10px rgba(0, 0, 0, 0.95);
+    padding: 14px 15px;
+    min-height: 230px;
+    max-height: 360px;
+    overflow: auto;
     font-family: var(--font-data);
-    font-size: 12px;
-    white-space: pre-wrap;
+    font-size: 12.5px;
+    line-height: 1.55;
     color: var(--text-primary);
-    overflow-y: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
     user-select: text;
-    clip-path: polygon(6px 0, calc(100% - 6px) 0, 100% 6px, 100% calc(100% - 6px), calc(100% - 6px) 100%, 6px 100%, 0 calc(100% - 6px), 0 6px);
+    --c: 7px;
+    --bw: 1px;
+    --frame: linear-gradient(180deg, #1c2930 0%, #3d525d 100%);
+    --plate: var(--brushed-grain), linear-gradient(180deg, #060b0f 0%, #0a1116 100%);
   }
-  .console-well.PASS { border-color: var(--success); color: var(--success); }
-  .console-well.UNSUPPORTED_OS, .console-well.FAIL_PREFLIGHT { border-color: var(--warning); color: var(--warning); }
-  .console-well.FAIL_INSTALL, .console-well.FAIL_SMOKE_PROBE, .console-well.FAIL_TEARDOWN,
-  .console-well.EGRESS_VIOLATION, .console-well.BUDGET_EXCEEDED { border-color: var(--danger); color: var(--danger); }
 
-  /* 5. Workbench Region (Mode B) */
+  /* Live Workbench Mode */
   .wb-header {
-    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
     margin-bottom: 10px;
   }
 
-  .wb-terminal {
-    flex: 1; min-height: 360px; max-height: 440px; overflow-y: auto;
-    padding: 14px 16px;
-    background: var(--metal-950);
-    border: 1px solid var(--emitter-shadow);
-    box-shadow: inset 0 3px 12px rgba(0, 0, 0, 0.96), inset 0 0 12px rgba(0, 102, 107, 0.22);
-    font-family: var(--font-data);
-    font-size: 12px;
-    white-space: pre-wrap;
-    color: var(--text-primary);
-    user-select: text;
-    clip-path: polygon(6px 0, calc(100% - 6px) 0, 100% 6px, 100% calc(100% - 6px), calc(100% - 6px) 100%, 6px 100%, 0 calc(100% - 6px), 0 6px);
+  .wb-header .panel-label {
+    margin: 0;
+    min-width: 0;
+    flex: 1;
+    white-space: nowrap;
+    overflow: hidden;
   }
-  .wb-cursor {
-    display: inline-block; width: 8px; height: 15px; background: var(--emitter);
-    vertical-align: text-bottom; animation: blink 1.1s steps(1) infinite;
-  }
-  @keyframes blink { 50% { opacity: 0; } }
 
-  /* Structured FILE MANAGER drawer (aligned columns, faint row separators, no boxed cells) */
+  .wb-terminal {
+    padding: 12px 14px;
+    height: 330px;
+    overflow: auto;
+    font-family: var(--font-data);
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--metal-100);
+    white-space: pre-wrap;
+    word-break: break-word;
+    user-select: text;
+    margin-bottom: 12px;
+    --c: 7px;
+    --bw: 1px;
+    --frame: linear-gradient(180deg, #1b282f 0%, #3d525d 100%);
+    --plate: linear-gradient(180deg, #05090c 0%, #080e13 100%);
+  }
+
+  .wb-cursor {
+    display: inline-block;
+    width: 7px;
+    height: 14px;
+    background: var(--emitter);
+    vertical-align: middle;
+    margin-left: 2px;
+    animation: blink 1.1s steps(1) infinite;
+  }
+
+  @keyframes blink {
+    0%, 50% { opacity: 1; }
+    50.01%, 100% { opacity: 0; }
+  }
+
+  /* =========================================================================
+     NAVIGABLE FILE MANAGER DRAWER (round-15 preserved verbatim)
+     ========================================================================= */
   .fm-drawer {
-    margin-top: 10px;
-    background: var(--metal-950);
-    border: 1px solid var(--metal-700);
-    box-shadow: inset 0 2px 10px rgba(0, 0, 0, 0.95);
-    padding: 10px 12px;
-    clip-path: polygon(6px 0, calc(100% - 6px) 0, 100% 6px, 100% calc(100% - 6px), calc(100% - 6px) 100%, 6px 100%, 0 calc(100% - 6px), 0 6px);
+    margin-bottom: 12px;
+    overflow: hidden;
+    --c: 7px;
+    --bw: 1px;
+    --frame: linear-gradient(160deg, #4b5f6a 0%, #24323a 100%);
+    --plate: var(--brushed-grain), linear-gradient(180deg, #0d161c 0%, #080e13 100%);
   }
+
   .fm-bar {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    margin-bottom: 8px; flex-wrap: wrap;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 11px;
+    background: rgba(18, 29, 36, 0.88);
+    border-bottom: 1px solid rgba(60, 80, 91, 0.65);
+    flex-wrap: wrap;
   }
-  .fm-left, .fm-right { display: flex; align-items: center; gap: 6px; }
+
+  .fm-left, .fm-right {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
   .fm-title {
     font-family: var(--font-display);
-    font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase;
-    color: var(--text-primary); font-weight: 600;
-  }
-  .fm-cwd { font-size: 11px; color: var(--emitter); }
-  .fm-scroll { max-height: 195px; overflow-y: auto; }
-  .fm-table { width: 100%; border-collapse: collapse; font-size: 11px; }
-  .fm-table th {
-    text-align: left; font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase;
-    color: var(--text-secondary); padding: 4px 6px;
-    border-bottom: 1px solid var(--metal-700);
-    position: sticky; top: 0; background: var(--metal-950);
-  }
-  .fm-table td {
-    padding: 4px 6px;
-    border-bottom: 1px solid rgba(38, 52, 59, 0.35);
-    color: var(--text-secondary);
-  }
-  .fm-table tr.fm-row { cursor: pointer; }
-  .fm-table tr.fm-row:hover td { background: rgba(21, 255, 255, 0.05); color: var(--metal-100); }
-  .fm-dir { color: var(--emitter) !important; font-weight: 600; }
-  .fm-file { color: var(--text-primary) !important; }
-
-  /* Single docked bottom toolbar */
-  .wb-toolbar {
-    display: flex; align-items: center; gap: 8px; margin-top: 12px; flex-wrap: wrap;
-  }
-  /* Input: 4px chamfer, cut into plate, narrow cyan focus */
-  .shell-input {
-    flex: 1; min-width: 140px;
-    background: var(--metal-950);
-    border: 1px solid var(--metal-700);
-    box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.95);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.14em;
     color: var(--metal-100);
-    padding: 7px 10px;
-    font-family: var(--font-data);
-    font-size: 12px;
-    outline: none;
-    clip-path: polygon(4px 0, calc(100% - 4px) 0, 100% 4px, 100% calc(100% - 4px), calc(100% - 4px) 100%, 4px 100%, 0 calc(100% - 4px), 0 4px);
+    margin-left: 4px;
   }
-  .shell-input::placeholder { color: var(--text-disabled); }
-  .shell-input:focus { border-color: var(--emitter); box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.95), inset 0 0 8px rgba(21, 255, 255, 0.18); }
 
-  /* Narrow recessed scrollbars */
+  .fm-cwd {
+    font-family: var(--font-data);
+    font-size: 11px;
+    color: var(--emitter);
+    margin-left: 4px;
+  }
+
+  .fm-scroll {
+    max-height: 205px;
+    overflow: auto;
+  }
+
+  .fm-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-family: var(--font-data);
+    font-size: 11.5px;
+  }
+
+  .fm-table thead th {
+    position: sticky;
+    top: 0;
+    background: #0c141a;
+    color: var(--text-secondary);
+    text-align: left;
+    padding: 6px 10px;
+    font-size: 10px;
+    letter-spacing: 0.11em;
+    border-bottom: 1px solid rgba(58, 78, 88, 0.55);
+  }
+
+  .fm-table tbody tr {
+    cursor: pointer;
+    border-bottom: 1px solid rgba(42, 57, 65, 0.35);
+  }
+
+  .fm-table tbody tr:hover {
+    background: rgba(21, 255, 255, 0.08);
+  }
+
+  .fm-table td {
+    padding: 5px 10px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+  }
+
+  .fm-table td.fm-dir {
+    color: var(--emitter);
+    font-weight: 600;
+  }
+
+  .fm-table td.fm-file {
+    color: var(--metal-100);
+  }
+
+  /* =========================================================================
+     DOCKED WORKBENCH TOOLBAR (matching Screenshot 2 bottom dock)
+     ========================================================================= */
+  .wb-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .shell-input-wrap {
+    flex: 1;
+    min-width: 160px;
+    padding: 1px;
+    --c: 4px;
+    --bw: 1px;
+    --frame: linear-gradient(180deg, #1d2a31 0%, #445864 100%);
+    --plate: #060a0e;
+  }
+
+  .shell-input-wrap:focus-within {
+    --frame: var(--emitter);
+    filter: drop-shadow(0 0 4px rgba(21, 255, 255, 0.38));
+  }
+
+  .shell-input {
+    width: 100%;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: var(--metal-100);
+    font-family: var(--font-data);
+    font-size: 12.5px;
+    padding: 7px 11px;
+  }
+
+  .shell-input::placeholder {
+    color: var(--text-disabled);
+  }
+
+  /* Preflight bottom workbench preview dock (matches Screenshot 2 section 03) */
+  .preflight-dock {
+    padding: 14px 18px 16px;
+    --c: 10px;
+    --bw: 1.5px;
+    --frame: linear-gradient(155deg, #556a76 0%, #27363f 55%, #151f26 100%);
+    --plate: var(--brushed-grain), linear-gradient(160deg, #15222a 0%, #0c141a 100%);
+  }
+
+  .dock-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 10px;
+  }
+
+  .dock-btns {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  /* Custom Recessed Scrollbars */
   ::-webkit-scrollbar { width: 6px; height: 6px; }
-  ::-webkit-scrollbar-track { background: var(--metal-950); }
-  ::-webkit-scrollbar-thumb { background: var(--metal-700); }
+  ::-webkit-scrollbar-track { background: #070b0f; }
+  ::-webkit-scrollbar-thumb { background: #2f414b; }
   ::-webkit-scrollbar-thumb:hover { background: var(--emitter); }
 </style>
 </head>
 <body>
-  <div class="chassis">
-    <header class="header-plate">
-      <div class="brand">
-        <div class="glyph-well" aria-hidden="true">
-          <svg viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg" class="glyph-svg" fill="none" stroke="var(--emitter)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
-            <path class="glyph-ring-1" d="M 64,12 A 52,52 0 1 1 63.9,12 Z" stroke-dasharray="21.78 21.78" stroke-width="2" />
-            <path class="glyph-ring-2" d="M 64,20 A 44,44 0 1 1 63.9,20 Z" stroke-dasharray="10 10" stroke-width="1.5" opacity="0.7" />
-            <path class="glyph-hex" d="M64 30 L91.3 47 L91.3 81 L64 98 L36.7 81 L36.7 47 Z" />
-            <text x="64" y="67" text-anchor="middle" dominant-baseline="middle" fill="var(--emitter)" stroke="none" font-size="56" font-weight="700" font-family="'Cinzel Decorative', Georgia, serif">Ψ</text>
-          </svg>
-        </div>
-        <div>
-          <h1 class="brand-title">REPOFORGE</h1>
-          <div class="brand-sub">INTERACTIVE SANDBOX TRY WORKBENCH &amp; 5-DIMENSION EVIDENCE HARNESS · 127.0.0.1</div>
-        </div>
-      </div>
-      <div class="header-actions">
-        <div class="telemetry-chip">MANIFESTS: <strong id="manifest-count">0</strong></div>
-        <div class="telemetry-chip">LIVE SESSIONS: <strong id="session-count">0</strong></div>
-        <button id="gc-btn" class="btn-chamfer btn-sm btn-destructive" type="button" aria-label="Garbage collect orphaned sandboxes">GC ORPHANS</button>
-      </div>
-    </header>
+  <!-- Sparse Outer Armored Perimeter Circuit Traces (strictly outside reading zones) -->
+  <svg class="perimeter-traces" viewBox="0 0 1920 1080" preserveAspectRatio="none" aria-hidden="true">
+    <defs>
+      <filter id="cyanGlow" x="-20%" y="-20%" width="140%" height="140%">
+        <feGaussianBlur stdDeviation="2.5" result="blur"/>
+        <feMerge>
+          <feMergeNode in="blur"/>
+          <feMergeNode in="SourceGraphic"/>
+        </feMerge>
+      </filter>
+    </defs>
+    <!-- Top-left machined conduit -->
+    <path d="M 10 420 L 10 115 L 44 82 L 44 12 L 260 12" fill="none" stroke="#1e2d35" stroke-width="2.5"/>
+    <path d="M 10 380 L 10 140 L 34 116" fill="none" stroke="#15FFFF" stroke-width="1.5" opacity="0.78" filter="url(#cyanGlow)"/>
+    <path d="M 18 590 L 18 455 L 6 443" fill="none" stroke="#15FFFF" stroke-width="1.3" opacity="0.62" filter="url(#cyanGlow)"/>
+    <!-- Top-center subtle trace -->
+    <path d="M 900 8 L 1045 8 L 1068 24 L 1165 24" fill="none" stroke="#15FFFF" stroke-width="1.3" opacity="0.56" filter="url(#cyanGlow)"/>
+    <!-- Right-edge machined conduit -->
+    <path d="M 1910 210 L 1910 610 L 1888 632 L 1888 955" fill="none" stroke="#1e2d35" stroke-width="2.5"/>
+    <path d="M 1910 530 L 1910 740 L 1894 756" fill="none" stroke="#15FFFF" stroke-width="1.5" opacity="0.72" filter="url(#cyanGlow)"/>
+    <!-- Bottom-center machined conduit -->
+    <path d="M 740 1072 L 940 1072 L 966 1054 L 1160 1054" fill="none" stroke="#15FFFF" stroke-width="1.4" opacity="0.65" filter="url(#cyanGlow)"/>
+  </svg>
 
-    <div class="workstation">
-      <section aria-label="Pinned Repository Slots">
-        <div class="panel-label">
-          <span>01 // PINNED REPOSITORY SLOTS</span>
-          <span id="active-indicator" class="active-tag">IDLE</span>
-        </div>
-        <div id="repo-grid" class="repo-grid" role="listbox" aria-label="Repositories">Loading manifests...</div>
-      </section>
+  <div class="armor-shell">
+    <div class="chassis chamfer-box">
+      <span class="rivet tl" aria-hidden="true"></span>
+      <span class="rivet tr" aria-hidden="true"></span>
+      <span class="rivet bl" aria-hidden="true"></span>
+      <span class="rivet br" aria-hidden="true"></span>
 
-      <aside class="right-column">
-        <div id="inspector" class="inspector-plate">
-          <!-- MODE A: Pre-Flight Disclosure & Evidence Console -->
-          <div id="preflight-view" class="mode-view">
-            <div class="panel-label">
-              <span>02 // PRE-FLIGHT DISCLOSURE &amp; EVIDENCE CONSOLE</span>
-              <button id="resume-wb-btn" class="btn-ghost hidden" type="button">OPEN LIVE WORKBENCH →</button>
-            </div>
-            <h2 id="insp-title" class="insp-title">SELECT A REPOSITORY SLOT</h2>
-            <table class="kv-table" id="kv-table">
-              <tbody>
-                <tr><td>Status</td><td>All slots cold. Select a repository slot to inspect pre-flight permissions, run a 5-dimension Scorecard Verify, or start an isolated Try session.</td></tr>
-              </tbody>
-            </table>
-            <div class="action-pair">
-              <button id="run-btn" class="btn-chamfer btn-primary" type="button" disabled>VERIFY (SCORECARD)</button>
-              <button id="try-btn" class="btn-chamfer" type="button" disabled>START TRY SESSION</button>
-            </div>
-            <div id="console-well" class="console-well">Awaiting operator target selection...</div>
+      <header class="header-plate chamfer-box">
+        <div class="brand">
+          <div class="glyph-well chamfer-box" aria-hidden="true">
+            <svg viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg" class="glyph-svg" fill="none" stroke="var(--emitter)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+              <path class="glyph-ring-1" d="M 64,12 A 52,52 0 1 1 63.9,12 Z" stroke-dasharray="21.78 21.78" stroke-width="2" />
+              <path class="glyph-ring-2" d="M 64,20 A 44,44 0 1 1 63.9,20 Z" stroke-dasharray="10 10" stroke-width="1.5" opacity="0.7" />
+              <path class="glyph-hex" d="M64 30 L91.3 47 L91.3 81 L64 98 L36.7 81 L36.7 47 Z" />
+              <text x="64" y="67" text-anchor="middle" dominant-baseline="middle" fill="var(--emitter)" stroke="none" font-size="56" font-weight="700" font-family="'Cinzel Decorative', Georgia, serif">Ψ</text>
+            </svg>
           </div>
-
-          <!-- MODE B: Live Sandbox Workbench + Navigable FILE MANAGER Drawer -->
-          <div id="workbench-view" class="mode-view hidden">
-            <div class="wb-header">
-              <div class="panel-label" style="margin:0;">
-                <span>03 // LIVE SANDBOX WORKBENCH</span>
-                <span id="wb-target-tag" class="active-tag"></span>
-              </div>
-              <button id="back-preflight-btn" class="btn-ghost" type="button">← PRE-FLIGHT</button>
-            </div>
-            <div id="wb-terminal" class="wb-terminal"></div>
-            <div class="fm-drawer">
-              <div class="fm-bar">
-                <div class="fm-left">
-                  <button id="fm-sort-name" class="btn-ghost active-sort" type="button">NAME</button>
-                  <button id="fm-sort-size" class="btn-ghost" type="button">SIZE</button>
-                  <span class="fm-title">FILE MANAGER</span>
-                  <span id="fm-cwd" class="fm-cwd">/</span>
-                </div>
-                <div class="fm-right">
-                  <button id="fm-install-btn" class="btn-ghost" type="button" disabled>INSTALL DEPS</button>
-                  <button id="fm-up-btn" class="btn-ghost" type="button" disabled>↑ UP</button>
-                  <button id="fm-refresh-btn" class="btn-ghost" type="button" aria-label="Refresh file manager">↻</button>
-                </div>
-              </div>
-              <div class="fm-scroll">
-                <table class="fm-table">
-                  <thead>
-                    <tr>
-                      <th>PERMISSIONS</th>
-                      <th>SIZE</th>
-                      <th>MODIFIED</th>
-                      <th>NAME ↑</th>
-                    </tr>
-                  </thead>
-                  <tbody id="fm-tbody"></tbody>
-                </table>
-              </div>
-            </div>
-            <div class="wb-toolbar">
-              <button id="wb-term-btn" class="btn-chamfer btn-sm" type="button">OPEN TERMINAL</button>
-              <button id="wb-copy-btn" class="btn-chamfer btn-sm" type="button">COPY SHELL CMD</button>
-              <button id="wb-destroy-btn" class="btn-chamfer btn-destructive btn-sm" type="button">DESTROY SESSION</button>
-              <button id="wb-run-btn" class="btn-chamfer btn-primary btn-sm" type="button">RUN</button>
-              <input id="wb-input" class="shell-input" type="text" value="ls -la" placeholder="command inside sandbox..." aria-label="Sandbox command" />
-            </div>
+          <div>
+            <h1 class="brand-title">RepoForge</h1>
+            <div class="brand-sub">INTERACTIVE SANDBOX TRY WORKBENCH &amp; SUBMISSION EVIDENCE HARNESS • 127.0.0.1</div>
           </div>
         </div>
-      </aside>
+        <div class="header-actions">
+          <div class="telemetry-chip chamfer-box">MANIFESTS: <strong id="manifest-count">0</strong></div>
+          <div class="telemetry-chip chamfer-box">LIVE SESSIONS: <strong id="session-count">0</strong></div>
+          <button id="gc-btn" class="btn-chamfer btn-sm btn-destructive" type="button" aria-label="Garbage collect orphaned sandboxes">GC ORPHANS</button>
+        </div>
+      </header>
+
+      <div class="workstation">
+        <section aria-label="Pinned Repository Slots">
+          <div class="panel-label">
+            <span>01 // PINNED REPOSITORY SLOTS</span>
+            <span id="active-indicator" class="active-tag">IDLE</span>
+          </div>
+          <div id="repo-grid" class="repo-grid" role="listbox" aria-label="Repositories">Loading manifests...</div>
+        </section>
+
+        <aside class="right-column">
+          <div id="inspector" class="inspector-plate chamfer-box">
+            <span class="rivet tl" aria-hidden="true"></span>
+            <span class="rivet tr" aria-hidden="true"></span>
+            <span class="rivet bl" aria-hidden="true"></span>
+            <span class="rivet br" aria-hidden="true"></span>
+
+            <!-- MODE A: Pre-Flight Disclosure & Evidence Console -->
+            <div id="preflight-view" class="mode-view">
+              <div class="panel-label">
+                <span>02 // PRE-FLIGHT DISCLOSURE &amp; EVIDENCE CONSOLE</span>
+                <button id="resume-wb-btn" class="btn-ghost hidden" type="button">OPEN LIVE WORKBENCH →</button>
+              </div>
+              <h2 id="insp-title" class="insp-title">SELECT A REPOSITORY SLOT</h2>
+              <table class="kv-table" id="kv-table">
+                <tbody>
+                  <tr><td>Status</td><td>All slots cold. Select a repository slot to inspect pre-flight permissions, run a 5-dimension Scorecard Verify, or start an isolated Try session.</td></tr>
+                </tbody>
+              </table>
+              <div class="action-pair">
+                <button id="run-btn" class="btn-chamfer btn-primary" type="button" disabled>VERIFY (SCORECARD)</button>
+                <button id="try-btn" class="btn-chamfer" type="button" disabled>START TRY SESSION</button>
+              </div>
+              <div id="console-well" class="console-well chamfer-box">Awaiting operator target selection...</div>
+            </div>
+
+            <!-- MODE B: Live Sandbox Workbench + Navigable FILE MANAGER Drawer -->
+            <div id="workbench-view" class="mode-view hidden">
+              <div class="wb-header">
+                <div class="panel-label">
+                  <span>03 // LIVE SANDBOX WORKBENCH</span>
+                  <span id="wb-target-tag" class="active-tag"></span>
+                </div>
+                <button id="back-preflight-btn" class="btn-ghost" type="button">← PRE-FLIGHT</button>
+              </div>
+              <div id="wb-terminal" class="wb-terminal chamfer-box"></div>
+              <div class="fm-drawer chamfer-box">
+                <div class="fm-bar">
+                  <div class="fm-left">
+                    <button id="fm-sort-name" class="btn-ghost active-sort" type="button">NAME</button>
+                    <button id="fm-sort-size" class="btn-ghost" type="button">SIZE</button>
+                    <span class="fm-title">FILE MANAGER</span>
+                    <span id="fm-cwd" class="fm-cwd">/</span>
+                  </div>
+                  <div class="fm-right">
+                    <button id="fm-install-btn" class="btn-ghost" type="button" disabled>INSTALL DEPS</button>
+                    <button id="fm-up-btn" class="btn-ghost" type="button" disabled>↑ UP</button>
+                    <button id="fm-refresh-btn" class="btn-ghost" type="button" aria-label="Refresh file manager">↻</button>
+                  </div>
+                </div>
+                <div class="fm-scroll">
+                  <table class="fm-table">
+                    <thead>
+                      <tr>
+                        <th>PERMISSIONS</th>
+                        <th>SIZE</th>
+                        <th>MODIFIED</th>
+                        <th>NAME ↑</th>
+                      </tr>
+                    </thead>
+                    <tbody id="fm-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+              <div class="wb-toolbar">
+                <button id="wb-term-btn" class="btn-chamfer btn-primary btn-sm" type="button">OPEN TERMINAL</button>
+                <button id="wb-copy-btn" class="btn-chamfer btn-primary btn-sm" type="button">COPY SHELL CMD</button>
+                <button id="wb-destroy-btn" class="btn-chamfer btn-destructive btn-sm" type="button">DESTROY SESSION</button>
+                <button id="wb-run-btn" class="btn-chamfer btn-primary btn-sm" type="button">RUN</button>
+                <div class="shell-input-wrap chamfer-box">
+                  <input id="wb-input" class="shell-input" type="text" value="ls -la" placeholder="command inside sandbox..." aria-label="Sandbox command" />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Section 03 Idle Dock (visible in Pre-Flight mode, matching Screenshot 2) -->
+          <div id="preflight-dock" class="preflight-dock chamfer-box">
+            <span class="rivet tl" aria-hidden="true"></span>
+            <span class="rivet tr" aria-hidden="true"></span>
+            <div class="panel-label" style="margin-bottom:10px;">
+              <span>03 // LIVE SANDBOX WORKBENCH (INTERACTIVE TRY SESSIONS)</span>
+            </div>
+            <div class="dock-row">
+              <div class="shell-input-wrap chamfer-box">
+                <input id="dock-cmd-preview" class="shell-input" type="text" value="ls -la" readonly aria-label="Default sandbox command" />
+              </div>
+              <button id="dock-run-preview" class="btn-chamfer btn-primary btn-sm" type="button" disabled>RUN</button>
+            </div>
+            <div class="dock-btns">
+              <button class="btn-chamfer btn-primary btn-sm" type="button" disabled>OPEN TERMINAL</button>
+              <button class="btn-chamfer btn-primary btn-sm" type="button" disabled>COPY SHELL CMD</button>
+              <button class="btn-chamfer btn-destructive btn-sm" type="button" disabled>DESTROY SESSION</button>
+            </div>
+          </div>
+        </aside>
+      </div>
     </div>
   </div>
 
@@ -1025,6 +1480,7 @@ const fmSortSizeBtn = document.getElementById('fm-sort-size');
 function showPreflightMode() {
   workbenchView.classList.add('hidden');
   preflightView.classList.remove('hidden');
+  document.getElementById('preflight-dock').classList.remove('hidden');
   const existing = SESSIONS.find(s => s.manifest_id === ACTIVE_ID);
   resumeWbBtn.classList.toggle('hidden', !existing);
 }
@@ -1097,6 +1553,7 @@ async function showWorkbenchMode(session, initialBanner) {
   FM_CWD = '';
   preflightView.classList.add('hidden');
   workbenchView.classList.remove('hidden');
+  document.getElementById('preflight-dock').classList.add('hidden');
   wbTargetTag.textContent = `${session.manifest_id} · ${session.proxy_url}`;
   if (initialBanner) {
     setTerminalOutput(initialBanner);
@@ -1119,17 +1576,17 @@ function renderGrid() {
     const isActive = m.manifest_id === ACTIVE_ID;
     const hasLive = SESSIONS.some(s => s.manifest_id === m.manifest_id);
     const slot = document.createElement('div');
-    slot.className = 'repo-slot' + (isActive ? ' active' : '');
+    slot.className = 'repo-slot chamfer-box' + (isActive ? ' active' : '');
     slot.tabIndex = 0;
     slot.setAttribute('role', 'option');
     slot.setAttribute('aria-selected', isActive ? 'true' : 'false');
     slot.innerHTML = `
       <div class="repo-id">${m.manifest_id}</div>
       <div class="capsule-row">
-        <span class="capsule">${m.adapter}</span>
-        <span class="capsule">${m.supported_oses.join('/')}</span>
-        <span class="capsule">$${Number(m.budget_cap_usd).toFixed(2)}</span>
+        <span class="capsule chamfer-box">${m.adapter}</span>
+        <span class="capsule chamfer-box">${m.supported_oses.join('/')}</span>
       </div>
+      <div class="repo-price">$${Number(m.budget_cap_usd).toFixed(2)}</div>
       <div class="repo-meta-line">SHA ${m.commit_sha.slice(0, 12)} · ${hasLive ? 'LIVE SESSION' : (ACKS.has(m.manifest_id) ? 'ACKED' : 'PRE-FLIGHT LOCKED')}</div>
     `;
     slot.addEventListener('click', () => selectManifest(m.manifest_id));
