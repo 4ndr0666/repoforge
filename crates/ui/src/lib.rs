@@ -406,11 +406,11 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
     line-height: 1.5;
   }
 
-  .chassis { max-width: 1280px; margin: 0 auto; padding: 20px 24px 36px; }
+  .chassis { max-width: 1360px; margin: 0 auto; padding: 18px 24px 32px; }
 
   .header-plate {
     display: flex; align-items: center; justify-content: space-between; gap: 16px;
-    padding: 14px 20px; margin-bottom: 20px;
+    padding: 12px 18px; margin-bottom: 18px;
     background: var(--trench-bg); border: 1px solid var(--cold-border);
     box-shadow: inset 0 2px 6px var(--cut-shadow), inset 0 -1px 0 var(--cut-glint);
     clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 14px 100%, 0 calc(100% - 14px));
@@ -419,13 +419,13 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
   .brand { display: flex; align-items: center; gap: 14px; }
 
   .glyph-well {
-    width: 48px; height: 48px; display: grid; place-items: center;
+    width: 44px; height: 44px; display: grid; place-items: center;
     background: #05080b; border: 1px solid rgba(21, 255, 255, 0.35);
     box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.95), inset 0 0 12px rgba(21, 255, 255, 0.18);
     clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px));
   }
 
-  .glyph-svg { width: 38px; height: 38px; filter: drop-shadow(0 0 3px rgba(21, 255, 255, 0.55)); }
+  .glyph-svg { width: 34px; height: 34px; filter: drop-shadow(0 0 3px rgba(21, 255, 255, 0.55)); }
   .glyph-ring-1 { transform-origin: 64px 64px; animation: slow-spin 28s linear infinite; }
   .glyph-ring-2 { transform-origin: 64px 64px; animation: slow-spin 18s linear infinite reverse; }
   @keyframes slow-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
@@ -444,15 +444,20 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
   }
   .telemetry-chip strong { color: var(--accent-cyan); font-weight: 600; }
 
-  .workstation { display: grid; grid-template-columns: 1.05fr 0.95fr; gap: 18px; align-items: start; }
-  @media (max-width: 960px) { .workstation { grid-template-columns: 1fr; } }
+  .workstation { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; align-items: stretch; }
+  @media (max-width: 1024px) { .workstation { grid-template-columns: 1fr; } }
 
   .panel-label {
-    font-size: 11px; letter-spacing: 0.22em; text-transform: uppercase;
-    color: var(--cold-muted); margin: 0 0 10px 2px; display: flex; justify-content: space-between;
+    font-size: 11px; letter-spacing: 0.18em; text-transform: uppercase;
+    color: var(--cold-muted); margin: 0 0 10px 2px;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  }
+  .panel-label .active-tag {
+    color: var(--accent-cyan); letter-spacing: 0.08em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
 
-  .repo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(255px, 1fr)); gap: 10px; }
+  .repo-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  @media (max-width: 640px) { .repo-grid { grid-template-columns: 1fr; } }
 
   .repo-slot {
     position: relative; cursor: pointer; padding: 12px 14px;
@@ -485,8 +490,11 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
   .repo-meta-line { font-size: 11px; color: #414a54; }
   .repo-slot.active .repo-meta-line { color: #7ea3ac; }
 
+  /* Right-hand plate: switches cleanly between Mode A (Pre-Flight / Scorecard) and Mode B (Full-Height Live Workbench) */
+  .right-column { display: flex; flex-direction: column; min-height: 760px; }
+
   .inspector-plate {
-    position: sticky; top: 18px; padding: 18px;
+    flex: 1; display: flex; flex-direction: column; padding: 16px 18px;
     background: var(--trench-bg); border: 1px solid var(--cold-border);
     box-shadow: inset 0 3px 10px rgba(0, 0, 0, 0.95), inset 0 -1px 0 var(--cut-glint);
     clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 14px 100%, 0 calc(100% - 14px));
@@ -495,6 +503,9 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
     border-color: rgba(21, 255, 255, 0.35);
     box-shadow: inset 0 3px 12px rgba(0, 0, 0, 0.95), inset 0 0 18px rgba(21, 255, 255, 0.08);
   }
+
+  .mode-view { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+  .hidden { display: none !important; }
 
   .insp-title { font-family: var(--font-display); font-size: 15px; font-weight: 700; letter-spacing: 0.1em; color: var(--accent-cyan); margin: 0 0 12px; }
 
@@ -507,13 +518,13 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
   .action-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 
   .btn-chamfer {
-    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
-    padding: 10px 14px; background: rgba(8, 22, 29, 0.85); color: var(--accent-cyan);
-    font-family: var(--font-mono); font-size: 11px; font-weight: 700; letter-spacing: 0.12em;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    padding: 9px 12px; background: rgba(8, 22, 29, 0.85); color: var(--accent-cyan);
+    font-family: var(--font-mono); font-size: 11px; font-weight: 700; letter-spacing: 0.1em;
     text-transform: uppercase; border: 1px solid var(--accent-cyan);
     box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.85), inset 0 0 12px rgba(21, 255, 255, 0.18);
-    clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px));
-    cursor: pointer; width: 100%;
+    clip-path: polygon(0 0, calc(100% - 9px) 0, 100% 9px, 100% 100%, 9px 100%, 0 calc(100% - 9px));
+    cursor: pointer; white-space: nowrap;
   }
   .btn-chamfer:hover:not(:disabled) {
     background: rgba(21, 255, 255, 0.14);
@@ -529,10 +540,16 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
   }
   .btn-try:hover:not(:disabled) { background: rgba(34, 229, 168, 0.16); color: #eafff7; }
 
-  .btn-sm { width: auto; padding: 6px 10px; font-size: 10px; letter-spacing: 0.1em; }
+  .btn-sm { padding: 6px 10px; font-size: 10px; letter-spacing: 0.08em; }
+
+  .btn-ghost {
+    background: transparent; border: 1px solid #23303b; color: #7ea3ac;
+    padding: 3px 8px; font-size: 10px; cursor: pointer; font-family: var(--font-mono);
+    text-transform: uppercase; letter-spacing: 0.1em;
+  }
+  .btn-ghost:hover { border-color: var(--accent-cyan); color: var(--accent-cyan); }
 
   .btn-destructive {
-    width: auto; padding: 6px 12px; font-size: 11px;
     background: rgba(24, 6, 14, 0.85); color: var(--alert-red);
     border-color: rgba(255, 0, 85, 0.65);
     box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.9), inset 0 0 8px rgba(255, 0, 85, 0.14);
@@ -540,35 +557,52 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
   .btn-destructive:hover:not(:disabled) { background: rgba(255, 0, 85, 0.18); color: #ffffff; }
 
   .console-well {
-    margin-top: 14px; padding: 12px 14px; background: #04070a;
+    margin-top: 14px; flex: 1; padding: 12px 14px; background: #04070a;
     border: 1px solid #1a2129; box-shadow: inset 0 3px 10px rgba(0, 0, 0, 0.95);
-    font-size: 12px; white-space: pre-wrap; color: #7c8996; min-height: 115px;
-    max-height: 300px; overflow-y: auto;
+    font-size: 12px; white-space: pre-wrap; color: #7c8996; overflow-y: auto;
   }
   .console-well.PASS { border-color: rgba(34, 229, 168, 0.5); color: var(--ok-green); }
   .console-well.UNSUPPORTED_OS, .console-well.FAIL_PREFLIGHT { border-color: rgba(229, 169, 34, 0.5); color: var(--warn-amber); }
   .console-well.FAIL_INSTALL, .console-well.FAIL_SMOKE_PROBE, .console-well.FAIL_TEARDOWN,
   .console-well.EGRESS_VIOLATION, .console-well.BUDGET_EXCEEDED { border-color: rgba(255, 0, 85, 0.55); color: var(--alert-red); }
 
-  .sessions-box { margin-top: 16px; border-top: 1px solid #1a2129; padding-top: 12px; }
-  .session-item {
-    padding: 12px; margin-top: 8px; background: #05090d; border: 1px solid rgba(34, 229, 168, 0.4);
-    box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.95), inset 0 0 12px rgba(34, 229, 168, 0.08);
-    font-size: 11px; color: #b7d7de;
+  /* Full-height Workbench Mode (matches operator mockup) */
+  .wb-header {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    margin-bottom: 10px;
   }
-  .file-chips { display: flex; flex-wrap: wrap; gap: 5px; margin: 8px 0; }
+  .wb-files {
+    display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 10px;
+    max-height: 64px; overflow-y: auto;
+  }
   .file-chip {
     background: #081118; border: 1px solid #1d323d; color: #8fe8ee;
-    padding: 3px 7px; font-size: 10px; cursor: pointer; font-family: var(--font-mono);
+    padding: 2px 7px; font-size: 10px; cursor: pointer; font-family: var(--font-mono);
   }
   .file-chip:hover { border-color: var(--accent-cyan); color: #ffffff; }
-  .shell-row { display: flex; gap: 6px; margin: 8px 0; }
-  .shell-input {
-    flex: 1; background: #020406; border: 1px solid #1f2e38; color: var(--accent-cyan);
-    padding: 7px 10px; font-family: var(--font-mono); font-size: 11px; outline: none;
+
+  .wb-terminal {
+    flex: 1; min-height: 540px; max-height: 660px; overflow-y: auto;
+    padding: 14px 16px; background: #030609;
+    border: 1px solid rgba(21, 255, 255, 0.42);
+    box-shadow: inset 0 3px 14px rgba(0, 0, 0, 0.96), inset 0 0 16px rgba(21, 255, 255, 0.07);
+    font-size: 12px; white-space: pre-wrap; color: #9deef2;
   }
-  .shell-input:focus { border-color: var(--accent-cyan); box-shadow: inset 0 0 8px rgba(21, 255, 255, 0.16); }
-  .session-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  .wb-cursor {
+    display: inline-block; width: 8px; height: 15px; background: var(--accent-cyan);
+    vertical-align: text-bottom; animation: blink 1.1s steps(1) infinite;
+  }
+  @keyframes blink { 50% { opacity: 0; } }
+
+  /* Single docked bottom toolbar matching operator mockup */
+  .wb-toolbar {
+    display: flex; align-items: center; gap: 8px; margin-top: 12px;
+  }
+  .shell-input {
+    flex: 1; min-width: 120px; background: #030609; border: 1px solid rgba(21, 255, 255, 0.45);
+    color: var(--accent-cyan); padding: 7px 10px; font-family: var(--font-mono); font-size: 12px; outline: none;
+  }
+  .shell-input:focus { border-color: var(--accent-cyan); box-shadow: inset 0 0 8px rgba(21, 255, 255, 0.18); }
 </style>
 </head>
 <body>
@@ -591,35 +625,59 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
       <div class="header-actions">
         <div class="telemetry-chip">MANIFESTS: <strong id="manifest-count">0</strong></div>
         <div class="telemetry-chip">LIVE SESSIONS: <strong id="session-count">0</strong></div>
-        <button id="gc-btn" class="btn-chamfer btn-destructive" type="button">GC ORPHANS</button>
+        <button id="gc-btn" class="btn-chamfer btn-sm btn-destructive" type="button">GC ORPHANS</button>
       </div>
     </header>
 
     <div class="workstation">
       <section>
         <div class="panel-label">
-          <span>01 // PINNED REPOSITORY SLOTS (SELECT ONE TO ENERGIZE)</span>
-          <span id="active-indicator">IDLE</span>
+          <span>01 // PINNED REPOSITORY SLOTS</span>
+          <span id="active-indicator" class="active-tag">IDLE</span>
         </div>
         <div id="repo-grid" class="repo-grid">Loading manifests...</div>
       </section>
 
-      <aside id="inspector" class="inspector-plate">
-        <div class="panel-label"><span>02 // PRE-FLIGHT DISCLOSURE, TRY &amp; EVIDENCE CONSOLE</span></div>
-        <h2 id="insp-title" class="insp-title">SELECT A REPOSITORY SLOT</h2>
-        <table class="kv-table" id="kv-table">
-          <tbody>
-            <tr><td>Status</td><td>All slots cold. Click any debossed slot to inspect permissions, run a 5-dimension Scorecard Verify, or launch an interactive Sandbox Try Workbench.</td></tr>
-          </tbody>
-        </table>
-        <div class="action-pair">
-          <button id="run-btn" class="btn-chamfer" type="button" disabled>VERIFY (SCORECARD)</button>
-          <button id="try-btn" class="btn-chamfer btn-try" type="button" disabled>START TRY SESSION</button>
-        </div>
-        <div id="console-well" class="console-well">Awaiting operator target selection...</div>
-        <div class="sessions-box">
-          <div class="panel-label"><span>03 // LIVE SANDBOX WORKBENCH (INTERACTIVE TRY SESSIONS)</span></div>
-          <div id="sessions-list" style="font-size:11px;color:#414a54;">No active Try sessions. Click START TRY SESSION above to launch an interactive sandbox.</div>
+      <aside class="right-column">
+        <div id="inspector" class="inspector-plate">
+          <!-- MODE A: Pre-Flight Disclosure & Scorecard -->
+          <div id="preflight-view" class="mode-view">
+            <div class="panel-label">
+              <span>02 // PRE-FLIGHT DISCLOSURE &amp; EVIDENCE CONSOLE</span>
+              <button id="resume-wb-btn" class="btn-ghost hidden" type="button">OPEN LIVE WORKBENCH →</button>
+            </div>
+            <h2 id="insp-title" class="insp-title">SELECT A REPOSITORY SLOT</h2>
+            <table class="kv-table" id="kv-table">
+              <tbody>
+                <tr><td>Status</td><td>All slots cold. Click any debossed slot to inspect permissions, run a 5-dimension Scorecard Verify, or launch a full-height Sandbox Try Workbench.</td></tr>
+              </tbody>
+            </table>
+            <div class="action-pair">
+              <button id="run-btn" class="btn-chamfer" type="button" disabled>VERIFY (SCORECARD)</button>
+              <button id="try-btn" class="btn-chamfer btn-try" type="button" disabled>START TRY SESSION</button>
+            </div>
+            <div id="console-well" class="console-well">Awaiting operator target selection...</div>
+          </div>
+
+          <!-- MODE B: Full-Height Live Sandbox Workbench (replaces Mode A during active Try session) -->
+          <div id="workbench-view" class="mode-view hidden">
+            <div class="wb-header">
+              <div class="panel-label" style="margin:0;">
+                <span>03 // LIVE SANDBOX WORKBENCH</span>
+                <span id="wb-target-tag" class="active-tag"></span>
+              </div>
+              <button id="back-preflight-btn" class="btn-ghost" type="button">← PRE-FLIGHT</button>
+            </div>
+            <div id="wb-files" class="wb-files"></div>
+            <div id="wb-terminal" class="wb-terminal"></div>
+            <div class="wb-toolbar">
+              <button id="wb-term-btn" class="btn-chamfer btn-try btn-sm" type="button">OPEN TERMINAL</button>
+              <button id="wb-copy-btn" class="btn-chamfer btn-sm" type="button">COPY SHELL CMD</button>
+              <button id="wb-destroy-btn" class="btn-chamfer btn-destructive btn-sm" type="button">DESTROY SESSION</button>
+              <button id="wb-run-btn" class="btn-chamfer btn-sm" type="button">RUN</button>
+              <input id="wb-input" class="shell-input" type="text" value="ls -la" placeholder="command inside sandbox..." />
+            </div>
+          </div>
         </div>
       </aside>
     </div>
@@ -628,25 +686,78 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
 <script>
 let MANIFESTS = [];
 let ACKS = new Set();
+let SESSIONS = [];
 let ACTIVE_ID = null;
+let ACTIVE_SESSION = null;
 
 const gridEl = document.getElementById('repo-grid');
 const countEl = document.getElementById('manifest-count');
 const sessionCountEl = document.getElementById('session-count');
 const activeIndEl = document.getElementById('active-indicator');
 const inspEl = document.getElementById('inspector');
+
+const preflightView = document.getElementById('preflight-view');
+const workbenchView = document.getElementById('workbench-view');
+const resumeWbBtn = document.getElementById('resume-wb-btn');
+const backPreflightBtn = document.getElementById('back-preflight-btn');
+
 const inspTitleEl = document.getElementById('insp-title');
 const kvBodyEl = document.querySelector('#kv-table tbody');
 const runBtnEl = document.getElementById('run-btn');
 const tryBtnEl = document.getElementById('try-btn');
 const consoleEl = document.getElementById('console-well');
-const sessionsListEl = document.getElementById('sessions-list');
 const gcBtnEl = document.getElementById('gc-btn');
+
+const wbTargetTag = document.getElementById('wb-target-tag');
+const wbFilesEl = document.getElementById('wb-files');
+const wbTermEl = document.getElementById('wb-terminal');
+const wbInputEl = document.getElementById('wb-input');
+const wbRunBtn = document.getElementById('wb-run-btn');
+const wbTermBtn = document.getElementById('wb-term-btn');
+const wbCopyBtn = document.getElementById('wb-copy-btn');
+const wbDestroyBtn = document.getElementById('wb-destroy-btn');
+
+function showPreflightMode() {
+  workbenchView.classList.add('hidden');
+  preflightView.classList.remove('hidden');
+  const existing = SESSIONS.find(s => s.manifest_id === ACTIVE_ID);
+  resumeWbBtn.classList.toggle('hidden', !existing);
+}
+
+function showWorkbenchMode(session, initialBanner) {
+  ACTIVE_SESSION = session;
+  preflightView.classList.add('hidden');
+  workbenchView.classList.remove('hidden');
+  inspEl.classList.add('energized');
+  wbTargetTag.textContent = `${session.manifest_id} · proxy ${session.proxy_url}`;
+  wbFilesEl.innerHTML = '';
+  for (const f of (session.top_level_files || []).slice(0, 24)) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'file-chip';
+    btn.textContent = f;
+    btn.addEventListener('click', () => readSandboxFile(f));
+    wbFilesEl.appendChild(btn);
+  }
+  if (initialBanner) {
+    setTerminalOutput(initialBanner);
+  }
+  wbInputEl.focus();
+}
+
+function setTerminalOutput(text) {
+  wbTermEl.textContent = text + '\n';
+  const cursor = document.createElement('span');
+  cursor.className = 'wb-cursor';
+  wbTermEl.appendChild(cursor);
+  wbTermEl.scrollTop = wbTermEl.scrollHeight;
+}
 
 function renderGrid() {
   gridEl.innerHTML = '';
   for (const m of MANIFESTS) {
     const isActive = m.manifest_id === ACTIVE_ID;
+    const hasLive = SESSIONS.some(s => s.manifest_id === m.manifest_id);
     const slot = document.createElement('div');
     slot.className = 'repo-slot' + (isActive ? ' active' : '');
     slot.innerHTML = `
@@ -656,7 +767,7 @@ function renderGrid() {
         <span class="capsule">${m.supported_oses.join('/')}</span>
         <span class="capsule">$${Number(m.budget_cap_usd).toFixed(2)}</span>
       </div>
-      <div class="repo-meta-line">SHA ${m.commit_sha.slice(0, 12)} · ${ACKS.has(m.manifest_id) ? 'ACKED' : 'PRE-FLIGHT LOCKED'}</div>
+      <div class="repo-meta-line">SHA ${m.commit_sha.slice(0, 12)} · ${hasLive ? 'LIVE SESSION' : (ACKS.has(m.manifest_id) ? 'ACKED' : 'PRE-FLIGHT LOCKED')}</div>
     `;
     slot.addEventListener('click', () => selectManifest(m.manifest_id));
     gridEl.appendChild(slot);
@@ -682,8 +793,15 @@ function selectManifest(id) {
   `;
   runBtnEl.disabled = false;
   tryBtnEl.disabled = false;
-  consoleEl.className = 'console-well';
-  consoleEl.textContent = 'Ready. Choose VERIFY (automated scorecard + teardown) or START TRY SESSION (launches live interactive sandbox workbench below).';
+
+  const live = SESSIONS.find(s => s.manifest_id === id);
+  if (live) {
+    showWorkbenchMode(live, `[LIVE SANDBOX READY] ${live.manifest_id} (${live.adapter})\nWork dir: ${live.work_dir}\nClick any file chip above or run a command below.`);
+  } else {
+    showPreflightMode();
+    consoleEl.className = 'console-well';
+    consoleEl.textContent = 'Ready. Choose VERIFY (automated 5-dimension scorecard + teardown) or START TRY SESSION (switches this panel into a full-height interactive sandbox).';
+  }
 }
 
 async function ackActive(id) {
@@ -746,13 +864,14 @@ tryBtnEl.addEventListener('click', async () => {
       consoleEl.textContent = msg;
     } else {
       const info = await res.json();
-      consoleEl.className = 'console-well PASS';
-      consoleEl.textContent =
-        `[TRY WORKBENCH LAUNCHED]\n` +
-        `TARGET    : ${info.manifest_id} (${info.adapter})\n` +
-        `FILES     : ${(info.top_level_files || []).length} top-level entries ready in sandbox\n` +
-        `Use the interactive shell or file chips below, or click OPEN TERMINAL to pop a native desktop terminal.`;
       await refreshSessions();
+      showWorkbenchMode(
+        info,
+        `[LIVE SANDBOX LAUNCHED] ${info.manifest_id} (${info.adapter})\n` +
+        `WORK DIR : ${info.work_dir}\n` +
+        `PROXY    : ${info.proxy_url} (HTTP_PROXY)\n` +
+        `Click a file chip above, type a command below and press RUN, or click OPEN TERMINAL.`
+      );
     }
   } catch (e) {
     consoleEl.className = 'console-well FAIL_INSTALL';
@@ -762,130 +881,111 @@ tryBtnEl.addEventListener('click', async () => {
   }
 });
 
+async function readSandboxFile(rel) {
+  if (!ACTIVE_SESSION) return;
+  setTerminalOutput(`[READING ${rel}]...`);
+  const res = await fetch('/api/try/file', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session_id: ACTIVE_SESSION.session_id, path: rel })
+  });
+  if (!res.ok) {
+    setTerminalOutput('[ERROR]\n' + await res.text());
+  } else {
+    const d = await res.json();
+    setTerminalOutput(`=== ${ACTIVE_SESSION.manifest_id} :: ${d.path} ===\n\n${d.content}`);
+  }
+}
+
+async function runWorkbenchCmd() {
+  if (!ACTIVE_SESSION) return;
+  const cmd = wbInputEl.value.trim();
+  if (!cmd) return;
+  wbRunBtn.disabled = true;
+  setTerminalOutput(`$ ${cmd}\n[executing inside isolated sandbox...]`);
+  try {
+    const res = await fetch('/api/try/exec', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: ACTIVE_SESSION.session_id, command: cmd })
+    });
+    if (!res.ok) {
+      setTerminalOutput('[ERROR]\n' + await res.text());
+    } else {
+      const d = await res.json();
+      setTerminalOutput(
+        `$ ${d.command}   (exit ${d.exit_code})\n` +
+        `[egress: ${(d.observed_egress_domains || []).join(', ') || 'none'} | violations: ${(d.egress_violations || []).length}]\n\n` +
+        `${d.stdout}${d.stderr ? '\n[stderr]\n' + d.stderr : ''}`
+      );
+    }
+  } finally {
+    wbRunBtn.disabled = false;
+  }
+}
+
+wbRunBtn.addEventListener('click', runWorkbenchCmd);
+wbInputEl.addEventListener('keydown', e => { if (e.key === 'Enter') runWorkbenchCmd(); });
+
+wbTermBtn.addEventListener('click', async () => {
+  if (!ACTIVE_SESSION) return;
+  const res = await fetch('/api/try/open-terminal', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session_id: ACTIVE_SESSION.session_id })
+  });
+  if (!res.ok) {
+    setTerminalOutput('[DESKTOP TERMINAL]\n' + await res.text());
+  } else {
+    const d = await res.json();
+    setTerminalOutput(`[DESKTOP TERMINAL] ${d.message}`);
+  }
+});
+
+wbCopyBtn.addEventListener('click', async () => {
+  if (!ACTIVE_SESSION) return;
+  try {
+    await navigator.clipboard.writeText(ACTIVE_SESSION.isolated_shell_cmd);
+    wbCopyBtn.textContent = 'COPIED';
+    setTimeout(() => { wbCopyBtn.textContent = 'COPY SHELL CMD'; }, 1500);
+  } catch (e) {}
+});
+
+wbDestroyBtn.addEventListener('click', async () => {
+  if (!ACTIVE_SESSION) return;
+  const sid = ACTIVE_SESSION.session_id;
+  wbDestroyBtn.disabled = true;
+  try {
+    const res = await fetch('/api/try/stop', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: sid })
+    });
+    const rep = await res.json();
+    ACTIVE_SESSION = null;
+    await refreshSessions();
+    showPreflightMode();
+    consoleEl.className = 'console-well ' + (rep.teardown_diff_clean ? 'PASS' : 'FAIL_TEARDOWN');
+    consoleEl.textContent =
+      `[SESSION DESTROYED: ${rep.manifest_id}]\n` +
+      `TEARDOWN CLEAN  : ${rep.teardown_diff_clean}\n` +
+      `OBSERVED EGRESS : ${(rep.observed_egress_domains || []).join(', ') || 'none'}\n` +
+      `VIOLATIONS      : ${(rep.egress_violations || []).join(', ') || 'none'}`;
+  } finally {
+    wbDestroyBtn.disabled = false;
+  }
+});
+
+backPreflightBtn.addEventListener('click', showPreflightMode);
+resumeWbBtn.addEventListener('click', () => {
+  const live = SESSIONS.find(s => s.manifest_id === ACTIVE_ID);
+  if (live) showWorkbenchMode(live, null);
+});
+
 async function refreshSessions() {
-  const list = await fetch('/api/sessions').then(r => r.json());
-  sessionCountEl.textContent = String(list.length);
-  if (!list.length) {
-    sessionsListEl.textContent = 'No active Try sessions. Click START TRY SESSION above to launch an interactive sandbox.';
-    return;
-  }
-  sessionsListEl.innerHTML = '';
-  for (const s of list) {
-    const div = document.createElement('div');
-    div.className = 'session-item';
-    const filesHtml = (s.top_level_files || [])
-      .slice(0, 18)
-      .map(f => `<button type="button" class="file-chip" data-file="${f}">${f}</button>`)
-      .join('');
-    div.innerHTML = `
-      <div><strong>${s.manifest_id}</strong> (${s.adapter}) · Egress Proxy: <code>${s.proxy_url}</code></div>
-      <div class="file-chips">${filesHtml || '<span style="color:#525d68">(empty work dir)</span>'}</div>
-      <div class="shell-row">
-        <input type="text" class="shell-input" placeholder="Run command inside isolated sandbox (e.g. ls -la, git status, cat README.md)" value="ls -la" />
-        <button type="button" class="btn-chamfer btn-sm exec-btn">RUN</button>
-      </div>
-      <div class="session-actions">
-        <button type="button" class="btn-chamfer btn-try btn-sm term-btn">OPEN TERMINAL</button>
-        <button type="button" class="btn-chamfer btn-sm copy-cmd-btn">COPY SHELL CMD</button>
-        <button type="button" class="btn-chamfer btn-destructive destroy-btn">DESTROY SESSION</button>
-      </div>
-    `;
-
-    // Clickable sandbox file viewer
-    div.querySelectorAll('.file-chip').forEach(chip => {
-      chip.addEventListener('click', async () => {
-        const rel = chip.getAttribute('data-file');
-        consoleEl.className = 'console-well';
-        consoleEl.textContent = `[READING ${rel}]...`;
-        const res = await fetch('/api/try/file', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ session_id: s.session_id, path: rel })
-        });
-        if (!res.ok) {
-          consoleEl.className = 'console-well FAIL_INSTALL';
-          consoleEl.textContent = await res.text();
-        } else {
-          const d = await res.json();
-          consoleEl.className = 'console-well PASS';
-          consoleEl.textContent = `=== ${s.manifest_id} :: ${d.path} ===\n\n${d.content}`;
-        }
-      });
-    });
-
-    // Interactive in-sandbox command execution
-    const input = div.querySelector('.shell-input');
-    const runCmd = async () => {
-      const cmd = input.value.trim();
-      if (!cmd) return;
-      consoleEl.className = 'console-well';
-      consoleEl.textContent = `$ ${cmd}\n[executing inside isolated sandbox...]`;
-      const res = await fetch('/api/try/exec', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ session_id: s.session_id, command: cmd })
-      });
-      if (!res.ok) {
-        consoleEl.className = 'console-well FAIL_INSTALL';
-        consoleEl.textContent = await res.text();
-      } else {
-        const d = await res.json();
-        consoleEl.className = 'console-well ' + (d.exit_code === 0 ? 'PASS' : 'FAIL_SMOKE_PROBE');
-        consoleEl.textContent =
-          `$ ${d.command}   (exit ${d.exit_code})\n` +
-          `[egress: ${(d.observed_egress_domains || []).join(', ') || 'none'} | violations: ${(d.egress_violations || []).length}]\n\n` +
-          `${d.stdout}${d.stderr ? '\n[stderr]\n' + d.stderr : ''}`;
-      }
-    };
-    div.querySelector('.exec-btn').addEventListener('click', runCmd);
-    input.addEventListener('keydown', e => { if (e.key === 'Enter') runCmd(); });
-
-    // Launch native desktop terminal emulator on host
-    div.querySelector('.term-btn').addEventListener('click', async () => {
-      const res = await fetch('/api/try/open-terminal', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ session_id: s.session_id })
-      });
-      if (!res.ok) {
-        consoleEl.className = 'console-well FAIL_PREFLIGHT';
-        consoleEl.textContent = await res.text();
-      } else {
-        const d = await res.json();
-        consoleEl.className = 'console-well PASS';
-        consoleEl.textContent = `[DESKTOP TERMINAL] ${d.message}`;
-      }
-    });
-
-    // Copy isolated shell command
-    const copyBtn = div.querySelector('.copy-cmd-btn');
-    copyBtn.addEventListener('click', async () => {
-      try {
-        await navigator.clipboard.writeText(s.isolated_shell_cmd);
-        copyBtn.textContent = 'COPIED';
-        setTimeout(() => { copyBtn.textContent = 'COPY SHELL CMD'; }, 1500);
-      } catch (e) {}
-    });
-
-    // Destroy session cleanly
-    div.querySelector('.destroy-btn').addEventListener('click', async () => {
-      const res = await fetch('/api/try/stop', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ session_id: s.session_id })
-      });
-      const rep = await res.json();
-      consoleEl.className = 'console-well ' + (rep.teardown_diff_clean ? 'PASS' : 'FAIL_TEARDOWN');
-      consoleEl.textContent =
-        `[SESSION DESTROYED: ${rep.manifest_id}]\n` +
-        `TEARDOWN CLEAN  : ${rep.teardown_diff_clean}\n` +
-        `OBSERVED EGRESS : ${(rep.observed_egress_domains || []).join(', ') || 'none'}\n` +
-        `VIOLATIONS      : ${(rep.egress_violations || []).join(', ') || 'none'}`;
-      await refreshSessions();
-    });
-
-    sessionsListEl.appendChild(div);
-  }
+  SESSIONS = await fetch('/api/sessions').then(r => r.json());
+  sessionCountEl.textContent = String(SESSIONS.length);
+  renderGrid();
 }
 
 gcBtnEl.addEventListener('click', async () => {
@@ -893,6 +993,7 @@ gcBtnEl.addEventListener('click', async () => {
   try {
     const res = await fetch('/api/gc', { method: 'POST' });
     const data = await res.json();
+    showPreflightMode();
     consoleEl.className = 'console-well PASS';
     consoleEl.textContent =
       `[GC ORPHANS COMPLETE]\n` +
@@ -910,7 +1011,6 @@ async function init() {
   MANIFESTS = manifests;
   ACKS = new Set(ackRes.acknowledged || []);
   countEl.textContent = String(MANIFESTS.length);
-  renderGrid();
   await refreshSessions();
 }
 init();
