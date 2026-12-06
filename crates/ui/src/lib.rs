@@ -1,6 +1,7 @@
 //! repoforge-ui: localhost 127.0.0.1 Axum web UI bound strictly to repoforge-core & repoforge-adapters.
-//! Aesthetic: Debossed Cyber-Industrial UI (brushed dark metal plating, recessed #15FFFF filament glow,
-//! cold charcoal-gray inactive state, chamfered corners, embedded 4ndr0666 Ψ glyph).
+//! Implements 3lectric 6lass (3LG-UI-001 v1.0): brushed charcoal alloy plate, debossed flush geometry,
+//! recessed #15FFFF groove emitter, cold inactive states, Cinzel Decorative wordmark-only,
+//! Orbitron structural display, JetBrains Mono operational data, and navigable FILE MANAGER drawer.
 
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -178,7 +179,7 @@ async fn favicon_svg() -> (
 ) {
     (
         [(axum::http::header::CONTENT_TYPE, "image/svg+xml")],
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none"><rect width="128" height="128" rx="18" fill="#070a0e"/><path d="M 64,12 A 52,52 0 1 1 63.9,12 Z" stroke="#15FFFF" stroke-dasharray="21.78 21.78" stroke-width="3"/><path d="M64 30 L91.3 47 L91.3 81 L64 98 L36.7 81 L36.7 47 Z" stroke="#15FFFF" stroke-width="3.5"/><text x="64" y="69" text-anchor="middle" dominant-baseline="middle" fill="#15FFFF" font-size="56" font-weight="700" font-family="Georgia,serif">Ψ</text></svg>"##,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none"><rect width="128" height="128" rx="14" fill="#080D11"/><path d="M 64,12 A 52,52 0 1 1 63.9,12 Z" stroke="#15FFFF" stroke-dasharray="21.78 21.78" stroke-width="2"/><path d="M 64,20 A 44,44 0 1 1 63.9,20 Z" stroke="#15FFFF" stroke-dasharray="10 10" stroke-width="1.5" opacity="0.7"/><path d="M64 30 L91.3 47 L91.3 81 L64 98 L36.7 81 L36.7 47 Z" stroke="#15FFFF" stroke-width="3"/><text x="64" y="67" text-anchor="middle" dominant-baseline="middle" fill="#15FFFF" font-size="56" font-weight="700" font-family="'Cinzel Decorative', Georgia, serif">Ψ</text></svg>"##,
     )
 }
 
@@ -404,230 +405,417 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>REPOFORGE · Debossed Cyber-Industrial Verification Plate</title>
+<title>REPOFORGE · 3lectric 6lass Verification Plate</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.ico">
 <style>
   :root {
-    --plate-bg: #0b0f14;
-    --trench-bg: #070a0e;
-    --trench-cold: #0c1015;
-    --cut-glint: rgba(180, 210, 225, 0.09);
-    --cut-shadow: rgba(0, 0, 0, 0.88);
-    --accent-cyan: #15FFFF;
-    --cyan-edge: rgba(21, 255, 255, 0.55);
-    --cold-border: #232a32;
-    --cold-text: #59636e;
-    --cold-muted: #3c444d;
-    --alert-red: #ff0055;
-    --ok-green: #22e5a8;
-    --warn-amber: #e5a922;
-    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    /* 3LG-UI-001 v1.0 Canonical Material Tokens */
+    --metal-950: #080D11;
+    --metal-900: #0D1419;
+    --metal-850: #111A20;
+    --metal-800: #172229;
+    --metal-700: #26343B;
+    --metal-500: #52616A;
+    --metal-300: #9AA7AC;
+    --metal-100: #D6E0E3;
+
+    /* 3LG-UI-001 v1.0 Emission & Semantic Tokens */
+    --emitter: #15FFFF;
+    --emitter-hi: #8FFFFF;
+    --emitter-shadow: #00666B;
+    --text-primary: #C7D1D5;
+    --text-secondary: #8D9AA0;
+    --text-disabled: #56636A;
+    --groove-cold: #202B31;
+    --danger: #E32655;
+    --warning: #C58B43;
+    --success: #78B99A;
+
+    /* 3LG-UI-001 v1.0 Typography Roles */
+    --font-brand: "Cinzel Decorative", Georgia, serif;
     --font-display: "Orbitron", "JetBrains Mono", sans-serif;
+    --font-data: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   }
 
   * {
     box-sizing: border-box;
-    transition: color 150ms ease-in-out, border-color 150ms ease-in-out,
-                background-color 150ms ease-in-out, box-shadow 150ms ease-in-out,
-                opacity 150ms ease-in-out;
+    transition: color 130ms ease-in-out, border-color 130ms ease-in-out,
+                background-color 130ms ease-in-out, box-shadow 130ms ease-in-out,
+                opacity 130ms ease-in-out;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
   }
 
   html, body {
     margin: 0;
     min-height: 100vh;
-    background-color: var(--plate-bg);
+    background-color: var(--metal-900);
+    /* Continuous horizontal brushed alloy substrate (2-5% luminance variance, subordinate to content) */
     background-image:
       repeating-linear-gradient(
         0deg,
-        rgba(255,255,255,0.012) 0px,
-        rgba(255,255,255,0.012) 1px,
+        rgba(214, 224, 227, 0.018) 0px,
+        rgba(214, 224, 227, 0.018) 1px,
         transparent 1px,
         transparent 3px
       ),
-      linear-gradient(90deg, rgba(21,255,255,0.025) 1px, transparent 1px),
-      linear-gradient(0deg, rgba(21,255,255,0.025) 1px, transparent 1px),
-      radial-gradient(circle at 50% 0%, #141c25 0%, #090c10 75%);
-    background-size: 100% 3px, 48px 48px, 48px 48px, 100% 100%;
-    color: var(--cold-text);
-    font-family: var(--font-mono);
+      repeating-linear-gradient(
+        0deg,
+        rgba(0, 0, 0, 0.14) 0px,
+        transparent 2px,
+        transparent 7px
+      ),
+      linear-gradient(180deg, #101920 0%, var(--metal-900) 42%, #0a1014 100%);
+    color: var(--text-primary);
+    font-family: var(--font-data);
     font-size: 13px;
     line-height: 1.5;
   }
 
-  .chassis { max-width: 1360px; margin: 0 auto; padding: 18px 24px 32px; }
+  /* Main chassis plate — 14px chamfer, 1px cut edge */
+  .chassis {
+    max-width: 1380px;
+    margin: 14px auto 28px;
+    padding: 18px 22px 24px;
+    background: rgba(13, 20, 25, 0.72);
+    border: 1px solid var(--metal-700);
+    box-shadow:
+      inset 0 1px 0 rgba(154, 167, 172, 0.10),
+      inset 0 -1px 0 rgba(0, 0, 0, 0.85);
+    clip-path: polygon(14px 0, calc(100% - 14px) 0, 100% 14px, 100% calc(100% - 14px), calc(100% - 14px) 100%, 14px 100%, 0 calc(100% - 14px), 0 14px);
+  }
 
+  /* 1. Header Rail */
   .header-plate {
     display: flex; align-items: center; justify-content: space-between; gap: 16px;
     padding: 12px 18px; margin-bottom: 18px;
-    background: var(--trench-bg); border: 1px solid var(--cold-border);
-    box-shadow: inset 0 2px 6px var(--cut-shadow), inset 0 -1px 0 var(--cut-glint);
-    clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 14px 100%, 0 calc(100% - 14px));
+    background: var(--metal-950);
+    border: 1px solid var(--metal-700);
+    box-shadow:
+      inset 0 2px 6px rgba(0, 0, 0, 0.9),
+      inset 0 -1px 0 rgba(154, 167, 172, 0.08);
+    clip-path: polygon(10px 0, calc(100% - 10px) 0, 100% 10px, 100% calc(100% - 10px), calc(100% - 10px) 100%, 10px 100%, 0 calc(100% - 10px), 0 10px);
   }
 
   .brand { display: flex; align-items: center; gap: 14px; }
 
   .glyph-well {
-    width: 44px; height: 44px; display: grid; place-items: center;
-    background: #05080b; border: 1px solid rgba(21, 255, 255, 0.35);
-    box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.95), inset 0 0 12px rgba(21, 255, 255, 0.18);
-    clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px));
+    width: 48px; height: 48px; display: grid; place-items: center;
+    background: var(--metal-950);
+    border: 1px solid var(--emitter-shadow);
+    box-shadow:
+      inset 0 2px 8px rgba(0, 0, 0, 0.95),
+      inset 0 0 10px rgba(21, 255, 255, 0.16);
+    clip-path: polygon(6px 0, calc(100% - 6px) 0, 100% 6px, 100% calc(100% - 6px), calc(100% - 6px) 100%, 6px 100%, 0 calc(100% - 6px), 0 6px);
   }
 
-  .glyph-svg { width: 34px; height: 34px; filter: drop-shadow(0 0 3px rgba(21, 255, 255, 0.55)); }
-  .glyph-ring-1 { transform-origin: 64px 64px; animation: slow-spin 28s linear infinite; }
-  .glyph-ring-2 { transform-origin: 64px 64px; animation: slow-spin 18s linear infinite reverse; }
+  .glyph-svg { width: 38px; height: 38px; filter: drop-shadow(0 0 2px rgba(21, 255, 255, 0.45)); }
+  .glyph-ring-1 { transform-origin: 64px 64px; animation: slow-spin 30s linear infinite; }
+  .glyph-ring-2 { transform-origin: 64px 64px; animation: slow-spin 20s linear infinite reverse; }
   @keyframes slow-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 
+  /* Brand wordmark ONLY: Cinzel Decorative */
   .brand-title {
-    font-family: var(--font-display); font-size: 18px; font-weight: 700;
-    letter-spacing: 0.18em; color: var(--accent-cyan);
-    text-shadow: 0 0 6px rgba(21, 255, 255, 0.35); margin: 0;
+    font-family: var(--font-brand);
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    color: var(--emitter);
+    text-shadow: 0 0 8px rgba(0, 102, 107, 0.85);
+    margin: 0;
+    line-height: 1.1;
   }
-  .brand-sub { font-size: 11px; letter-spacing: 0.08em; color: var(--cold-text); margin-top: 2px; }
-  .header-actions { display: flex; align-items: center; gap: 10px; }
+  .brand-sub {
+    font-family: var(--font-data);
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    color: var(--text-secondary);
+    margin-top: 3px;
+  }
+
+  .header-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 
   .telemetry-chip {
-    padding: 5px 10px; background: var(--trench-cold); border: 1px solid var(--cold-border);
-    box-shadow: inset 0 1px 4px var(--cut-shadow); font-size: 11px; color: var(--cold-text);
+    padding: 6px 12px;
+    background: var(--metal-850);
+    border: 1px solid var(--metal-700);
+    box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.85);
+    font-family: var(--font-display);
+    font-size: 11px;
+    letter-spacing: 0.1em;
+    color: var(--text-secondary);
+    clip-path: polygon(5px 0, calc(100% - 5px) 0, 100% 5px, 100% calc(100% - 5px), calc(100% - 5px) 100%, 5px 100%, 0 calc(100% - 5px), 0 5px);
   }
-  .telemetry-chip strong { color: var(--accent-cyan); font-weight: 600; }
+  .telemetry-chip strong { color: var(--emitter); font-weight: 700; }
 
-  .workstation { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; align-items: stretch; }
+  /* Two-column layout */
+  .workstation { display: grid; grid-template-columns: 0.96fr 1.04fr; gap: 18px; align-items: stretch; }
   @media (max-width: 1024px) { .workstation { grid-template-columns: 1fr; } }
 
+  /* Structural display headers: Orbitron */
   .panel-label {
-    font-size: 11px; letter-spacing: 0.18em; text-transform: uppercase;
-    color: var(--cold-muted); margin: 0 0 10px 2px;
+    font-family: var(--font-display);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--text-secondary);
+    margin: 0 0 10px 2px;
     display: flex; align-items: center; justify-content: space-between; gap: 12px;
   }
   .panel-label .active-tag {
-    color: var(--accent-cyan); letter-spacing: 0.08em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    font-family: var(--font-data);
+    color: var(--emitter);
+    letter-spacing: 0.04em;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
 
+  /* 2. Asset Region — Repository Grid (Data Card: 7px chamfer, 1px border, cold inactive) */
   .repo-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   @media (max-width: 640px) { .repo-grid { grid-template-columns: 1fr; } }
 
   .repo-slot {
-    position: relative; cursor: pointer; padding: 12px 14px;
-    background: var(--trench-cold); border: 1px solid var(--cold-border);
-    box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.9), inset 0 -1px 0 rgba(255, 255, 255, 0.035);
-    clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px));
-    color: var(--cold-text); user-select: none;
+    position: relative;
+    cursor: pointer;
+    padding: 12px 14px;
+    background: var(--metal-950);
+    border: 1px solid var(--groove-cold);
+    box-shadow:
+      inset 0 2px 6px rgba(0, 0, 0, 0.92),
+      inset 0 -1px 0 rgba(154, 167, 172, 0.05);
+    clip-path: polygon(7px 0, calc(100% - 7px) 0, 100% 7px, 100% calc(100% - 7px), calc(100% - 7px) 100%, 7px 100%, 0 calc(100% - 7px), 0 7px);
+    color: var(--text-secondary);
+    user-select: none;
+    outline: none;
   }
-  .repo-slot::before { content: ""; position: absolute; top: 0; left: 0; right: 10px; height: 1px; background: #1b222a; }
-  .repo-slot:hover { border-color: #36424f; color: #828f9c; }
 
+  .repo-slot:hover,
+  .repo-slot:focus-visible {
+    border-color: var(--emitter-shadow);
+    box-shadow:
+      inset 0 2px 8px rgba(0, 0, 0, 0.94),
+      inset 0 0 10px rgba(0, 102, 107, 0.35);
+    color: var(--text-primary);
+  }
+  .repo-slot:hover .repo-id,
+  .repo-slot:focus-visible .repo-id {
+    color: var(--emitter-hi);
+  }
+
+  /* Single active item in selection group carries the recessed #15FFFF groove emitter */
   .repo-slot.active {
-    background: #060b10; border-color: var(--cyan-edge);
-    box-shadow: inset 0 2px 10px rgba(0, 0, 0, 0.95), inset 0 0 14px rgba(21, 255, 255, 0.16), inset 0 1px 0 rgba(21, 255, 255, 0.45);
-    color: #b7d7de;
+    background: #071015;
+    border-color: var(--emitter);
+    box-shadow:
+      inset 0 2px 10px rgba(0, 0, 0, 0.95),
+      inset 0 0 12px rgba(21, 255, 255, 0.22),
+      inset 0 1px 0 rgba(143, 255, 255, 0.45);
+    color: var(--text-primary);
   }
-  .repo-slot.active::before { background: var(--accent-cyan); box-shadow: 0 0 6px var(--accent-cyan); }
 
-  .repo-id { font-size: 13px; font-weight: 700; color: #6a7581; margin-bottom: 6px; word-break: break-word; }
-  .repo-slot.active .repo-id { color: var(--accent-cyan); text-shadow: 0 0 5px rgba(21, 255, 255, 0.4); }
+  .repo-id {
+    font-family: var(--font-data);
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--text-primary);
+    margin-bottom: 6px;
+    word-break: break-word;
+  }
+  .repo-slot.active .repo-id {
+    color: var(--emitter);
+    text-shadow: 0 0 4px rgba(0, 102, 107, 0.9);
+  }
 
-  .capsule-row { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 6px; }
+  .capsule-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+  /* Badge: 3px chamfer, hairline border, cold when inactive */
   .capsule {
-    font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; padding: 2px 6px;
-    background: #080b0f; border: 1px solid #1d242c; color: #4f5963;
-    clip-path: polygon(0 0, calc(100% - 4px) 0, 100% 4px, 100% 100%, 4px 100%, 0 calc(100% - 4px));
+    font-family: var(--font-data);
+    font-size: 10px;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    padding: 2px 7px;
+    background: var(--metal-900);
+    border: 1px solid var(--metal-700);
+    color: var(--text-secondary);
+    clip-path: polygon(3px 0, calc(100% - 3px) 0, 100% 3px, 100% calc(100% - 3px), calc(100% - 3px) 100%, 3px 100%, 0 calc(100% - 3px), 0 3px);
   }
-  .repo-slot.active .capsule { border-color: rgba(21, 255, 255, 0.32); color: #8fe8ee; box-shadow: inset 0 0 6px rgba(21, 255, 255, 0.12); }
+  .repo-slot.active .capsule {
+    border-color: var(--emitter-shadow);
+    color: var(--emitter-hi);
+    box-shadow: inset 0 0 5px rgba(21, 255, 255, 0.14);
+  }
 
-  .repo-meta-line { font-size: 11px; color: #414a54; }
-  .repo-slot.active .repo-meta-line { color: #7ea3ac; }
+  .repo-meta-line { font-size: 11px; color: var(--text-disabled); }
+  .repo-slot.active .repo-meta-line { color: var(--text-secondary); }
 
-  /* Right-hand plate: switches cleanly between Mode A (Pre-Flight / Scorecard) and Mode B (Full-Height Live Workbench) */
+  /* 3. Right Column — Major Panel (10px chamfer, 1px border) */
   .right-column { display: flex; flex-direction: column; min-height: 760px; }
 
   .inspector-plate {
     flex: 1; display: flex; flex-direction: column; padding: 16px 18px;
-    background: var(--trench-bg); border: 1px solid var(--cold-border);
-    box-shadow: inset 0 3px 10px rgba(0, 0, 0, 0.95), inset 0 -1px 0 var(--cut-glint);
-    clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 14px 100%, 0 calc(100% - 14px));
-  }
-  .inspector-plate.energized {
-    border-color: rgba(21, 255, 255, 0.35);
-    box-shadow: inset 0 3px 12px rgba(0, 0, 0, 0.95), inset 0 0 18px rgba(21, 255, 255, 0.08);
+    background: var(--metal-850);
+    border: 1px solid var(--metal-700);
+    box-shadow:
+      inset 0 2px 8px rgba(0, 0, 0, 0.9),
+      inset 0 -1px 0 rgba(154, 167, 172, 0.07);
+    clip-path: polygon(10px 0, calc(100% - 10px) 0, 100% 10px, 100% calc(100% - 10px), calc(100% - 10px) 100%, 10px 100%, 0 calc(100% - 10px), 0 10px);
   }
 
   .mode-view { display: flex; flex-direction: column; flex: 1; min-height: 0; }
   .hidden { display: none !important; }
 
-  .insp-title { font-family: var(--font-display); font-size: 15px; font-weight: 700; letter-spacing: 0.1em; color: var(--accent-cyan); margin: 0 0 12px; }
+  /* Selected repository name: JetBrains Mono (Cinzel is wordmark-only per 3LG-UI-001 §5) */
+  .insp-title {
+    font-family: var(--font-data);
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: var(--emitter);
+    margin: 0 0 12px;
+  }
 
   .kv-table { width: 100%; border-collapse: collapse; margin-bottom: 14px; font-size: 12px; }
-  .kv-table tr { border-bottom: 1px solid rgba(255, 255, 255, 0.04); }
+  .kv-table tr { border-bottom: 1px solid rgba(38, 52, 59, 0.45); }
   .kv-table td { padding: 5px 4px; vertical-align: top; }
-  .kv-table td:first-child { color: #525d68; text-transform: uppercase; font-size: 10px; letter-spacing: 0.12em; width: 125px; }
-  .kv-table td:last-child { color: #b7c4ce; word-break: break-all; }
+  .kv-table td:first-child {
+    color: var(--text-secondary);
+    text-transform: uppercase;
+    font-size: 10px;
+    letter-spacing: 0.12em;
+    width: 132px;
+  }
+  .kv-table td:last-child { color: var(--metal-100); word-break: break-all; }
 
   .action-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 
+  /* Debossed Chamfered Buttons (5px chamfer, 1px groove, cold default, recessed cyan on active/hover) */
   .btn-chamfer {
     display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-    padding: 9px 12px; background: rgba(8, 22, 29, 0.85); color: var(--accent-cyan);
-    font-family: var(--font-mono); font-size: 11px; font-weight: 700; letter-spacing: 0.1em;
-    text-transform: uppercase; border: 1px solid var(--accent-cyan);
-    box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.85), inset 0 0 12px rgba(21, 255, 255, 0.18);
-    clip-path: polygon(0 0, calc(100% - 9px) 0, 100% 9px, 100% 100%, 9px 100%, 0 calc(100% - 9px));
-    cursor: pointer; white-space: nowrap;
+    padding: 9px 14px;
+    background: var(--metal-950);
+    color: var(--text-primary);
+    font-family: var(--font-data);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    border: 1px solid var(--metal-700);
+    box-shadow:
+      inset 0 2px 6px rgba(0, 0, 0, 0.9),
+      inset 0 -1px 0 rgba(154, 167, 172, 0.08);
+    clip-path: polygon(5px 0, calc(100% - 5px) 0, 100% 5px, 100% calc(100% - 5px), calc(100% - 5px) 100%, 5px 100%, 0 calc(100% - 5px), 0 5px);
+    cursor: pointer;
+    white-space: nowrap;
+    outline: none;
   }
-  .btn-chamfer:hover:not(:disabled) {
-    background: rgba(21, 255, 255, 0.14);
-    box-shadow: inset 0 0 18px rgba(21, 255, 255, 0.34), inset 0 1px 0 rgba(21, 255, 255, 0.8);
-    color: #e6ffff;
+  .btn-chamfer:hover:not(:disabled),
+  .btn-chamfer:focus-visible:not(:disabled) {
+    border-color: var(--emitter);
+    color: var(--emitter-hi);
+    box-shadow:
+      inset 0 2px 8px rgba(0, 0, 0, 0.92),
+      inset 0 0 12px rgba(21, 255, 255, 0.22);
   }
-  .btn-chamfer:disabled { opacity: 0.38; cursor: not-allowed; }
-
-  .btn-try {
-    border-color: rgba(34, 229, 168, 0.7); color: var(--ok-green);
-    background: rgba(6, 24, 19, 0.85);
-    box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.85), inset 0 0 10px rgba(34, 229, 168, 0.15);
+  .btn-chamfer.btn-primary {
+    border-color: var(--emitter-shadow);
+    color: var(--emitter);
+    box-shadow:
+      inset 0 2px 8px rgba(0, 0, 0, 0.92),
+      inset 0 0 10px rgba(21, 255, 255, 0.14);
   }
-  .btn-try:hover:not(:disabled) { background: rgba(34, 229, 168, 0.16); color: #eafff7; }
+  .btn-chamfer:disabled {
+    color: var(--text-disabled);
+    border-color: var(--groove-cold);
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
 
   .btn-sm { padding: 6px 10px; font-size: 10px; letter-spacing: 0.08em; }
 
   .btn-ghost {
-    background: transparent; border: 1px solid #23303b; color: #7ea3ac;
-    padding: 3px 8px; font-size: 10px; cursor: pointer; font-family: var(--font-mono);
-    text-transform: uppercase; letter-spacing: 0.1em;
+    background: var(--metal-950);
+    border: 1px solid var(--metal-700);
+    color: var(--text-secondary);
+    padding: 3px 8px;
+    font-size: 10px;
+    cursor: pointer;
+    font-family: var(--font-data);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    clip-path: polygon(3px 0, calc(100% - 3px) 0, 100% 3px, 100% calc(100% - 3px), calc(100% - 3px) 100%, 3px 100%, 0 calc(100% - 3px), 0 3px);
   }
-  .btn-ghost:hover { border-color: var(--accent-cyan); color: var(--accent-cyan); }
+  .btn-ghost:hover:not(:disabled),
+  .btn-ghost:focus-visible:not(:disabled) { border-color: var(--emitter); color: var(--emitter); outline: none; }
+  .btn-ghost.active-sort { border-color: var(--emitter); color: var(--emitter); box-shadow: inset 0 0 8px rgba(21, 255, 255, 0.16); }
+  .btn-ghost:disabled { color: var(--text-disabled); opacity: 0.45; cursor: not-allowed; }
 
   .btn-destructive {
-    background: rgba(24, 6, 14, 0.85); color: var(--alert-red);
-    border-color: rgba(255, 0, 85, 0.65);
-    box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.9), inset 0 0 8px rgba(255, 0, 85, 0.14);
+    background: var(--metal-950);
+    color: var(--danger);
+    border-color: rgba(227, 38, 85, 0.65);
+    box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.92), inset 0 0 8px rgba(227, 38, 85, 0.12);
   }
-  .btn-destructive:hover:not(:disabled) { background: rgba(255, 0, 85, 0.18); color: #ffffff; }
+  .btn-destructive:hover:not(:disabled),
+  .btn-destructive:focus-visible:not(:disabled) {
+    border-color: var(--danger);
+    color: var(--metal-100);
+    box-shadow: inset 0 0 12px rgba(227, 38, 85, 0.35);
+  }
 
+  /* 4. Output Region — Recessed stdout well */
   .console-well {
-    margin-top: 14px; flex: 1; padding: 12px 14px; background: #04070a;
-    border: 1px solid #1a2129; box-shadow: inset 0 3px 10px rgba(0, 0, 0, 0.95);
-    font-size: 12px; white-space: pre-wrap; color: #7c8996; overflow-y: auto;
+    margin-top: 14px; flex: 1; padding: 12px 14px;
+    background: var(--metal-950);
+    border: 1px solid var(--groove-cold);
+    box-shadow: inset 0 3px 10px rgba(0, 0, 0, 0.95);
+    font-family: var(--font-data);
+    font-size: 12px;
+    white-space: pre-wrap;
+    color: var(--text-primary);
+    overflow-y: auto;
+    user-select: text;
+    clip-path: polygon(6px 0, calc(100% - 6px) 0, 100% 6px, 100% calc(100% - 6px), calc(100% - 6px) 100%, 6px 100%, 0 calc(100% - 6px), 0 6px);
   }
-  .console-well.PASS { border-color: rgba(34, 229, 168, 0.5); color: var(--ok-green); }
-  .console-well.UNSUPPORTED_OS, .console-well.FAIL_PREFLIGHT { border-color: rgba(229, 169, 34, 0.5); color: var(--warn-amber); }
+  .console-well.PASS { border-color: var(--success); color: var(--success); }
+  .console-well.UNSUPPORTED_OS, .console-well.FAIL_PREFLIGHT { border-color: var(--warning); color: var(--warning); }
   .console-well.FAIL_INSTALL, .console-well.FAIL_SMOKE_PROBE, .console-well.FAIL_TEARDOWN,
-  .console-well.EGRESS_VIOLATION, .console-well.BUDGET_EXCEEDED { border-color: rgba(255, 0, 85, 0.55); color: var(--alert-red); }
+  .console-well.EGRESS_VIOLATION, .console-well.BUDGET_EXCEEDED { border-color: var(--danger); color: var(--danger); }
 
-  /* Full-height Workbench Mode (matches operator mockup) */
+  /* 5. Workbench Region (Mode B) */
   .wb-header {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
     margin-bottom: 10px;
   }
-  .btn-ghost.active-sort { border-color: var(--accent-cyan); color: var(--accent-cyan); box-shadow: inset 0 0 8px rgba(21, 255, 255, 0.18); }
-  .btn-ghost:disabled { opacity: 0.35; cursor: not-allowed; }
 
+  .wb-terminal {
+    flex: 1; min-height: 360px; max-height: 440px; overflow-y: auto;
+    padding: 14px 16px;
+    background: var(--metal-950);
+    border: 1px solid var(--emitter-shadow);
+    box-shadow: inset 0 3px 12px rgba(0, 0, 0, 0.96), inset 0 0 12px rgba(0, 102, 107, 0.22);
+    font-family: var(--font-data);
+    font-size: 12px;
+    white-space: pre-wrap;
+    color: var(--text-primary);
+    user-select: text;
+    clip-path: polygon(6px 0, calc(100% - 6px) 0, 100% 6px, 100% calc(100% - 6px), calc(100% - 6px) 100%, 6px 100%, 0 calc(100% - 6px), 0 6px);
+  }
+  .wb-cursor {
+    display: inline-block; width: 8px; height: 15px; background: var(--emitter);
+    vertical-align: text-bottom; animation: blink 1.1s steps(1) infinite;
+  }
+  @keyframes blink { 50% { opacity: 0; } }
+
+  /* Structured FILE MANAGER drawer (aligned columns, faint row separators, no boxed cells) */
   .fm-drawer {
     margin-top: 10px;
-    background: #05080c;
-    border: 1px solid rgba(21, 255, 255, 0.25);
+    background: var(--metal-950);
+    border: 1px solid var(--metal-700);
     box-shadow: inset 0 2px 10px rgba(0, 0, 0, 0.95);
     padding: 10px 12px;
+    clip-path: polygon(6px 0, calc(100% - 6px) 0, 100% 6px, 100% calc(100% - 6px), calc(100% - 6px) 100%, 6px 100%, 0 calc(100% - 6px), 0 6px);
   }
   .fm-bar {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -635,44 +823,54 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
   }
   .fm-left, .fm-right { display: flex; align-items: center; gap: 6px; }
   .fm-title {
-    font-size: 11px; letter-spacing: 0.16em; text-transform: uppercase; color: #a7b8c4; font-weight: 700;
+    font-family: var(--font-display);
+    font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase;
+    color: var(--text-primary); font-weight: 600;
   }
-  .fm-cwd { font-size: 11px; color: var(--accent-cyan); }
+  .fm-cwd { font-size: 11px; color: var(--emitter); }
   .fm-scroll { max-height: 195px; overflow-y: auto; }
   .fm-table { width: 100%; border-collapse: collapse; font-size: 11px; }
   .fm-table th {
     text-align: left; font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase;
-    color: #53626e; padding: 4px 6px; border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-    position: sticky; top: 0; background: #05080c;
+    color: var(--text-secondary); padding: 4px 6px;
+    border-bottom: 1px solid var(--metal-700);
+    position: sticky; top: 0; background: var(--metal-950);
   }
-  .fm-table td { padding: 4px 6px; border-bottom: 1px solid rgba(255, 255, 255, 0.025); color: #7e8d9a; }
+  .fm-table td {
+    padding: 4px 6px;
+    border-bottom: 1px solid rgba(38, 52, 59, 0.35);
+    color: var(--text-secondary);
+  }
   .fm-table tr.fm-row { cursor: pointer; }
-  .fm-table tr.fm-row:hover td { background: rgba(21, 255, 255, 0.06); color: #d9f8fa; }
-  .fm-dir { color: var(--accent-cyan) !important; font-weight: 600; }
-  .fm-file { color: #b7c4ce !important; }
+  .fm-table tr.fm-row:hover td { background: rgba(21, 255, 255, 0.05); color: var(--metal-100); }
+  .fm-dir { color: var(--emitter) !important; font-weight: 600; }
+  .fm-file { color: var(--text-primary) !important; }
 
-  .wb-terminal {
-    flex: 1; min-height: 360px; max-height: 440px; overflow-y: auto;
-    padding: 14px 16px; background: #030609;
-    border: 1px solid rgba(21, 255, 255, 0.42);
-    box-shadow: inset 0 3px 14px rgba(0, 0, 0, 0.96), inset 0 0 16px rgba(21, 255, 255, 0.07);
-    font-size: 12px; white-space: pre-wrap; color: #9deef2;
-  }
-  .wb-cursor {
-    display: inline-block; width: 8px; height: 15px; background: var(--accent-cyan);
-    vertical-align: text-bottom; animation: blink 1.1s steps(1) infinite;
-  }
-  @keyframes blink { 50% { opacity: 0; } }
-
-  /* Single docked bottom toolbar matching operator mockup */
+  /* Single docked bottom toolbar */
   .wb-toolbar {
-    display: flex; align-items: center; gap: 8px; margin-top: 12px;
+    display: flex; align-items: center; gap: 8px; margin-top: 12px; flex-wrap: wrap;
   }
+  /* Input: 4px chamfer, cut into plate, narrow cyan focus */
   .shell-input {
-    flex: 1; min-width: 120px; background: #030609; border: 1px solid rgba(21, 255, 255, 0.45);
-    color: var(--accent-cyan); padding: 7px 10px; font-family: var(--font-mono); font-size: 12px; outline: none;
+    flex: 1; min-width: 140px;
+    background: var(--metal-950);
+    border: 1px solid var(--metal-700);
+    box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.95);
+    color: var(--metal-100);
+    padding: 7px 10px;
+    font-family: var(--font-data);
+    font-size: 12px;
+    outline: none;
+    clip-path: polygon(4px 0, calc(100% - 4px) 0, 100% 4px, 100% calc(100% - 4px), calc(100% - 4px) 100%, 4px 100%, 0 calc(100% - 4px), 0 4px);
   }
-  .shell-input:focus { border-color: var(--accent-cyan); box-shadow: inset 0 0 8px rgba(21, 255, 255, 0.18); }
+  .shell-input::placeholder { color: var(--text-disabled); }
+  .shell-input:focus { border-color: var(--emitter); box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.95), inset 0 0 8px rgba(21, 255, 255, 0.18); }
+
+  /* Narrow recessed scrollbars */
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: var(--metal-950); }
+  ::-webkit-scrollbar-thumb { background: var(--metal-700); }
+  ::-webkit-scrollbar-thumb:hover { background: var(--emitter); }
 </style>
 </head>
 <body>
@@ -680,11 +878,11 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
     <header class="header-plate">
       <div class="brand">
         <div class="glyph-well" aria-hidden="true">
-          <svg viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg" class="glyph-svg" fill="none" stroke="var(--accent-cyan)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+          <svg viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg" class="glyph-svg" fill="none" stroke="var(--emitter)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
             <path class="glyph-ring-1" d="M 64,12 A 52,52 0 1 1 63.9,12 Z" stroke-dasharray="21.78 21.78" stroke-width="2" />
             <path class="glyph-ring-2" d="M 64,20 A 44,44 0 1 1 63.9,20 Z" stroke-dasharray="10 10" stroke-width="1.5" opacity="0.7" />
             <path class="glyph-hex" d="M64 30 L91.3 47 L91.3 81 L64 98 L36.7 81 L36.7 47 Z" />
-            <text x="64" y="67" text-anchor="middle" dominant-baseline="middle" fill="var(--accent-cyan)" stroke="none" font-size="56" font-weight="700" font-family="Georgia, serif">Ψ</text>
+            <text x="64" y="67" text-anchor="middle" dominant-baseline="middle" fill="var(--emitter)" stroke="none" font-size="56" font-weight="700" font-family="'Cinzel Decorative', Georgia, serif">Ψ</text>
           </svg>
         </div>
         <div>
@@ -695,22 +893,22 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
       <div class="header-actions">
         <div class="telemetry-chip">MANIFESTS: <strong id="manifest-count">0</strong></div>
         <div class="telemetry-chip">LIVE SESSIONS: <strong id="session-count">0</strong></div>
-        <button id="gc-btn" class="btn-chamfer btn-sm btn-destructive" type="button">GC ORPHANS</button>
+        <button id="gc-btn" class="btn-chamfer btn-sm btn-destructive" type="button" aria-label="Garbage collect orphaned sandboxes">GC ORPHANS</button>
       </div>
     </header>
 
     <div class="workstation">
-      <section>
+      <section aria-label="Pinned Repository Slots">
         <div class="panel-label">
           <span>01 // PINNED REPOSITORY SLOTS</span>
           <span id="active-indicator" class="active-tag">IDLE</span>
         </div>
-        <div id="repo-grid" class="repo-grid">Loading manifests...</div>
+        <div id="repo-grid" class="repo-grid" role="listbox" aria-label="Repositories">Loading manifests...</div>
       </section>
 
       <aside class="right-column">
         <div id="inspector" class="inspector-plate">
-          <!-- MODE A: Pre-Flight Disclosure & Scorecard -->
+          <!-- MODE A: Pre-Flight Disclosure & Evidence Console -->
           <div id="preflight-view" class="mode-view">
             <div class="panel-label">
               <span>02 // PRE-FLIGHT DISCLOSURE &amp; EVIDENCE CONSOLE</span>
@@ -719,17 +917,17 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
             <h2 id="insp-title" class="insp-title">SELECT A REPOSITORY SLOT</h2>
             <table class="kv-table" id="kv-table">
               <tbody>
-                <tr><td>Status</td><td>All slots cold. Click any debossed slot to inspect permissions, run a 5-dimension Scorecard Verify, or launch a full-height Sandbox Try Workbench.</td></tr>
+                <tr><td>Status</td><td>All slots cold. Select a repository slot to inspect pre-flight permissions, run a 5-dimension Scorecard Verify, or start an isolated Try session.</td></tr>
               </tbody>
             </table>
             <div class="action-pair">
-              <button id="run-btn" class="btn-chamfer" type="button" disabled>VERIFY (SCORECARD)</button>
-              <button id="try-btn" class="btn-chamfer btn-try" type="button" disabled>START TRY SESSION</button>
+              <button id="run-btn" class="btn-chamfer btn-primary" type="button" disabled>VERIFY (SCORECARD)</button>
+              <button id="try-btn" class="btn-chamfer" type="button" disabled>START TRY SESSION</button>
             </div>
             <div id="console-well" class="console-well">Awaiting operator target selection...</div>
           </div>
 
-          <!-- MODE B: Full-Height Live Sandbox Workbench (replaces Mode A during active Try session) -->
+          <!-- MODE B: Live Sandbox Workbench + Navigable FILE MANAGER Drawer -->
           <div id="workbench-view" class="mode-view hidden">
             <div class="wb-header">
               <div class="panel-label" style="margin:0;">
@@ -750,7 +948,7 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
                 <div class="fm-right">
                   <button id="fm-install-btn" class="btn-ghost" type="button" disabled>INSTALL DEPS</button>
                   <button id="fm-up-btn" class="btn-ghost" type="button" disabled>↑ UP</button>
-                  <button id="fm-refresh-btn" class="btn-ghost" type="button">↻</button>
+                  <button id="fm-refresh-btn" class="btn-ghost" type="button" aria-label="Refresh file manager">↻</button>
                 </div>
               </div>
               <div class="fm-scroll">
@@ -768,11 +966,11 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
               </div>
             </div>
             <div class="wb-toolbar">
-              <button id="wb-term-btn" class="btn-chamfer btn-try btn-sm" type="button">OPEN TERMINAL</button>
+              <button id="wb-term-btn" class="btn-chamfer btn-sm" type="button">OPEN TERMINAL</button>
               <button id="wb-copy-btn" class="btn-chamfer btn-sm" type="button">COPY SHELL CMD</button>
               <button id="wb-destroy-btn" class="btn-chamfer btn-destructive btn-sm" type="button">DESTROY SESSION</button>
-              <button id="wb-run-btn" class="btn-chamfer btn-sm" type="button">RUN</button>
-              <input id="wb-input" class="shell-input" type="text" value="ls -la" placeholder="command inside sandbox..." />
+              <button id="wb-run-btn" class="btn-chamfer btn-primary btn-sm" type="button">RUN</button>
+              <input id="wb-input" class="shell-input" type="text" value="ls -la" placeholder="command inside sandbox..." aria-label="Sandbox command" />
             </div>
           </div>
         </div>
@@ -795,7 +993,6 @@ const gridEl = document.getElementById('repo-grid');
 const countEl = document.getElementById('manifest-count');
 const sessionCountEl = document.getElementById('session-count');
 const activeIndEl = document.getElementById('active-indicator');
-const inspEl = document.getElementById('inspector');
 
 const preflightView = document.getElementById('preflight-view');
 const workbenchView = document.getElementById('workbench-view');
@@ -810,6 +1007,13 @@ const consoleEl = document.getElementById('console-well');
 const gcBtnEl = document.getElementById('gc-btn');
 
 const wbTargetTag = document.getElementById('wb-target-tag');
+const wbTermEl = document.getElementById('wb-terminal');
+const wbInputEl = document.getElementById('wb-input');
+const wbRunBtn = document.getElementById('wb-run-btn');
+const wbTermBtn = document.getElementById('wb-term-btn');
+const wbCopyBtn = document.getElementById('wb-copy-btn');
+const wbDestroyBtn = document.getElementById('wb-destroy-btn');
+
 const fmCwdEl = document.getElementById('fm-cwd');
 const fmTbodyEl = document.getElementById('fm-tbody');
 const fmInstallBtn = document.getElementById('fm-install-btn');
@@ -817,12 +1021,6 @@ const fmUpBtn = document.getElementById('fm-up-btn');
 const fmRefreshBtn = document.getElementById('fm-refresh-btn');
 const fmSortNameBtn = document.getElementById('fm-sort-name');
 const fmSortSizeBtn = document.getElementById('fm-sort-size');
-const wbTermEl = document.getElementById('wb-terminal');
-const wbInputEl = document.getElementById('wb-input');
-const wbRunBtn = document.getElementById('wb-run-btn');
-const wbTermBtn = document.getElementById('wb-term-btn');
-const wbCopyBtn = document.getElementById('wb-copy-btn');
-const wbDestroyBtn = document.getElementById('wb-destroy-btn');
 
 function showPreflightMode() {
   workbenchView.classList.add('hidden');
@@ -839,25 +1037,28 @@ function renderFileTable() {
   });
   fmTbodyEl.innerHTML = '';
   if (!sorted.length) {
-    fmTbodyEl.innerHTML = '<tr><td colspan="4" style="color:#414a54;">(empty directory)</td></tr>';
+    fmTbodyEl.innerHTML = '<tr><td colspan="4" style="color:#56636A;">(empty directory)</td></tr>';
     return;
   }
   for (const e of sorted) {
     const tr = document.createElement('tr');
     tr.className = 'fm-row';
+    tr.tabIndex = 0;
     tr.innerHTML = `
       <td>${e.permissions}</td>
       <td>${e.size_human}</td>
       <td>${e.modified}</td>
       <td class="${e.is_dir ? 'fm-dir' : 'fm-file'}">${e.name}</td>
     `;
-    tr.addEventListener('click', () => {
+    const openEntry = () => {
       if (e.is_dir) {
         loadFileManager(e.rel_path);
       } else {
         readSandboxFile(e.rel_path);
       }
-    });
+    };
+    tr.addEventListener('click', openEntry);
+    tr.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); openEntry(); } });
     fmTbodyEl.appendChild(tr);
   }
 }
@@ -896,8 +1097,7 @@ async function showWorkbenchMode(session, initialBanner) {
   FM_CWD = '';
   preflightView.classList.add('hidden');
   workbenchView.classList.remove('hidden');
-  inspEl.classList.add('energized');
-  wbTargetTag.textContent = `${session.manifest_id} · proxy ${session.proxy_url}`;
+  wbTargetTag.textContent = `${session.manifest_id} · ${session.proxy_url}`;
   if (initialBanner) {
     setTerminalOutput(initialBanner);
   }
@@ -920,6 +1120,9 @@ function renderGrid() {
     const hasLive = SESSIONS.some(s => s.manifest_id === m.manifest_id);
     const slot = document.createElement('div');
     slot.className = 'repo-slot' + (isActive ? ' active' : '');
+    slot.tabIndex = 0;
+    slot.setAttribute('role', 'option');
+    slot.setAttribute('aria-selected', isActive ? 'true' : 'false');
     slot.innerHTML = `
       <div class="repo-id">${m.manifest_id}</div>
       <div class="capsule-row">
@@ -930,6 +1133,7 @@ function renderGrid() {
       <div class="repo-meta-line">SHA ${m.commit_sha.slice(0, 12)} · ${hasLive ? 'LIVE SESSION' : (ACKS.has(m.manifest_id) ? 'ACKED' : 'PRE-FLIGHT LOCKED')}</div>
     `;
     slot.addEventListener('click', () => selectManifest(m.manifest_id));
+    slot.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); selectManifest(m.manifest_id); } });
     gridEl.appendChild(slot);
   }
 }
@@ -940,7 +1144,6 @@ function selectManifest(id) {
   if (!m) return;
   renderGrid();
   activeIndEl.textContent = id;
-  inspEl.classList.add('energized');
   inspTitleEl.textContent = m.manifest_id;
   kvBodyEl.innerHTML = `
     <tr><td>Adapter</td><td>${m.adapter}</td></tr>
@@ -956,11 +1159,11 @@ function selectManifest(id) {
 
   const live = SESSIONS.find(s => s.manifest_id === id);
   if (live) {
-    showWorkbenchMode(live, `[LIVE SANDBOX READY] ${live.manifest_id} (${live.adapter})\nWork dir: ${live.work_dir}\nClick any file chip above or run a command below.`);
+    showWorkbenchMode(live, `[LIVE SANDBOX READY] ${live.manifest_id} (${live.adapter})\nWork dir: ${live.work_dir}`);
   } else {
     showPreflightMode();
     consoleEl.className = 'console-well';
-    consoleEl.textContent = 'Ready. Choose VERIFY (automated 5-dimension scorecard + teardown) or START TRY SESSION (switches this panel into a full-height interactive sandbox).';
+    consoleEl.textContent = 'Ready. Choose VERIFY (5-dimension scorecard + teardown) or START TRY SESSION (launches interactive sandbox workbench + File Manager).';
   }
 }
 
@@ -1025,12 +1228,12 @@ tryBtnEl.addEventListener('click', async () => {
     } else {
       const info = await res.json();
       await refreshSessions();
-      showWorkbenchMode(
+      await showWorkbenchMode(
         info,
         `[LIVE SANDBOX LAUNCHED] ${info.manifest_id} (${info.adapter})\n` +
         `WORK DIR : ${info.work_dir}\n` +
         `PROXY    : ${info.proxy_url} (HTTP_PROXY)\n` +
-        `Click a file chip above, type a command below and press RUN, or click OPEN TERMINAL.`
+        `RECIPE   : ${info.detected_recipe || 'none (reference/manual)'}`
       );
     }
   } catch (e) {
@@ -1043,7 +1246,7 @@ tryBtnEl.addEventListener('click', async () => {
 
 async function readSandboxFile(rel) {
   if (!ACTIVE_SESSION) return;
-  setTerminalOutput(`[READING ${rel}]...`);
+  setTerminalOutput(`[READING /${rel}]...`);
   const res = await fetch('/api/try/file', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -1053,7 +1256,7 @@ async function readSandboxFile(rel) {
     setTerminalOutput('[ERROR]\n' + await res.text());
   } else {
     const d = await res.json();
-    setTerminalOutput(`=== ${ACTIVE_SESSION.manifest_id} :: ${d.path} ===\n\n${d.content}`);
+    setTerminalOutput(`=== ${ACTIVE_SESSION.manifest_id} :: /${d.path} ===\n\n${d.content}`);
   }
 }
 
@@ -1062,7 +1265,7 @@ async function runWorkbenchCmd() {
   const cmd = wbInputEl.value.trim();
   if (!cmd) return;
   wbRunBtn.disabled = true;
-  setTerminalOutput(`$ ${cmd}\n[executing inside isolated sandbox...]`);
+  setTerminalOutput(`/${FM_CWD} $ ${cmd}\n[executing inside isolated sandbox...]`);
   try {
     const res = await fetch('/api/try/exec', {
       method: 'POST',
@@ -1074,7 +1277,7 @@ async function runWorkbenchCmd() {
     } else {
       const d = await res.json();
       setTerminalOutput(
-        `$ ${d.command}   (exit ${d.exit_code})\n` +
+        `/${d.cwd_rel || ''} $ ${d.command}   (exit ${d.exit_code})\n` +
         `[egress: ${(d.observed_egress_domains || []).join(', ') || 'none'} | violations: ${(d.egress_violations || []).length}]\n\n` +
         `${d.stdout}${d.stderr ? '\n[stderr]\n' + d.stderr : ''}`
       );
@@ -1086,6 +1289,7 @@ async function runWorkbenchCmd() {
 }
 
 wbRunBtn.addEventListener('click', runWorkbenchCmd);
+wbInputEl.addEventListener('keydown', e => { if (e.key === 'Enter') runWorkbenchCmd(); });
 
 fmInstallBtn.addEventListener('click', async () => {
   if (!ACTIVE_SESSION) return;
@@ -1128,8 +1332,6 @@ fmSortSizeBtn.addEventListener('click', () => {
   fmSortNameBtn.classList.remove('active-sort');
   renderFileTable();
 });
-
-wbInputEl.addEventListener('keydown', e => { if (e.key === 'Enter') runWorkbenchCmd(); });
 
 wbTermBtn.addEventListener('click', async () => {
   if (!ACTIVE_SESSION) return;

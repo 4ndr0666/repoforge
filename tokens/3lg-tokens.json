@@ -1,0 +1,37 @@
+{
+  "spec": "3LG-UI-001",
+  "version": "1.0",
+  "color": {
+    "metal950": "#080D11",
+    "metal900": "#0D1419",
+    "metal850": "#111A20",
+    "metal800": "#172229",
+    "metal700": "#26343B",
+    "metal500": "#52616A",
+    "metal300": "#9AA7AC",
+    "metal100": "#D6E0E3",
+    "textPrimary": "#C7D1D5",
+    "textSecondary": "#8D9AA0",
+    "textDisabled": "#56636A",
+    "inactiveGroove": "#202B31",
+    "accentEmitter": "#15FFFF",
+    "accentEmitterHighlight": "#8FFFFF",
+    "accentEmitterShadow": "#00666B",
+    "danger": "#E32655",
+    "warning": "#C58B43",
+    "success": "#78B99A"
+  },
+  "type": {
+    "brand": "Cinzel Decorative",
+    "display": "Orbitron",
+    "data": "JetBrains Mono"
+  },
+  "chamferPx": {
+    "mainFrame": 14,
+    "majorPanel": 10,
+    "dataCard": 7,
+    "button": 5,
+    "input": 4,
+    "badge": 3
+  }
+}
