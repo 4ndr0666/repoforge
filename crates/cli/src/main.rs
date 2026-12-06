@@ -238,4 +238,46 @@ os_matrix = ["linux", "macos", "windows"]
         assert!(ok.contains("\"verdict\": \"PASS\""));
         assert!(ok.contains("\"grade\": \"A\""));
     }
+
+    #[tokio::test]
+    async fn cli_brief_extracts_package_json_and_scripts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let manifest_path = tmp.path().join("m.toml");
+        fs::write(
+            &manifest_path,
+            r#"
+schema_version = "1.0"
+id = "demo/cli-brief"
+name = "cli-brief"
+category = "test"
+subcategory = "node_ephemeral"
+episode = "2026-07-10"
+repo_url = "https://github.com/demo/cli-brief"
+commit_sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+adapter = "node_ephemeral"
+os_matrix = ["linux", "macos", "windows"]
+required_env_keys = []
+declared_egress_domains = ["github.com"]
+budget_cap_usd = 0.0
+preflight_binaries = []
+notes = "Fallback note"
+"#,
+        )
+        .unwrap();
+        fs::write(
+            tmp.path().join("package.json"),
+            r#"{"name":"cli-brief","description":"CLI extracted summary","scripts":{"test":"vitest"}}"#,
+        )
+        .unwrap();
+        let out = run_cli(Cli {
+            command: Commands::Brief {
+                manifest: manifest_path,
+                dir: Some(tmp.path().to_path_buf()),
+            },
+        })
+        .await
+        .expect("brief command ok");
+        assert!(out.contains("CLI extracted summary"));
+        assert!(out.contains("npm run test"));
+    }
 }

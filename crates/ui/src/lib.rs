@@ -796,7 +796,7 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
   .repo-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
+    gap: 8px;
   }
 
   @media (max-width: 680px) {
@@ -806,7 +806,7 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
   /* Cold inactive brushed-metal card at rest; cyan groove on hover & active */
   .repo-slot {
     position: relative;
-    padding: 11px 13px 10px;
+    padding: 9px 12px 8px;
     cursor: pointer;
     outline: none;
     --c: 7px;
@@ -1600,6 +1600,15 @@ let FM_PARENT = null;
 let FM_ENTRIES = [];
 let FM_SORT = 'name';
 
+function escHtml(v) {
+  return String(v ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 const gridEl = document.getElementById('repo-grid');
 const countEl = document.getElementById('manifest-count');
 const sessionCountEl = document.getElementById('session-count');
@@ -1662,10 +1671,10 @@ function renderFileTable() {
     tr.className = 'fm-row';
     tr.tabIndex = 0;
     tr.innerHTML = `
-      <td>${e.permissions}</td>
-      <td>${e.size_human}</td>
-      <td>${e.modified}</td>
-      <td class="${e.is_dir ? 'fm-dir' : 'fm-file'}">${e.name}</td>
+      <td>${escHtml(e.permissions)}</td>
+      <td>${escHtml(e.size_human)}</td>
+      <td>${escHtml(e.modified)}</td>
+      <td class="${e.is_dir ? 'fm-dir' : 'fm-file'}">${escHtml(e.name)}</td>
     `;
     const openEntry = () => {
       if (e.is_dir) {
@@ -1802,14 +1811,14 @@ function renderGrid() {
     slot.setAttribute('role', 'option');
     slot.setAttribute('aria-selected', isActive ? 'true' : 'false');
     slot.innerHTML = `
-      <div class="repo-id">${m.manifest_id}</div>
-      ${m.notes ? `<div class="repo-desc">${m.notes}</div>` : ''}
+      <div class="repo-id">${escHtml(m.manifest_id)}</div>
+      ${m.notes ? `<div class="repo-desc">${escHtml(m.notes)}</div>` : ''}
       <div class="capsule-row">
-        <span class="capsule chamfer-box">${m.adapter}</span>
-        <span class="capsule chamfer-box">${m.supported_oses.join('/')}</span>
+        <span class="capsule chamfer-box">${escHtml(m.adapter)}</span>
+        <span class="capsule chamfer-box">${escHtml(m.supported_oses.join('/'))}</span>
       </div>
       <div class="repo-price">$${Number(m.budget_cap_usd).toFixed(2)}</div>
-      <div class="repo-meta-line">SHA ${m.commit_sha.slice(0, 12)} · ${hasLive ? 'LIVE SESSION' : (ACKS.has(m.manifest_id) ? 'ACKED' : 'PRE-FLIGHT LOCKED')}</div>
+      <div class="repo-meta-line">SHA ${escHtml(m.commit_sha.slice(0, 12))} · ${hasLive ? 'LIVE SESSION' : (ACKS.has(m.manifest_id) ? 'ACKED' : 'PRE-FLIGHT LOCKED')}</div>
     `;
     slot.addEventListener('click', () => selectManifest(m.manifest_id));
     slot.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); selectManifest(m.manifest_id); } });
@@ -1825,14 +1834,14 @@ function selectManifest(id) {
   activeIndEl.textContent = id;
   inspTitleEl.textContent = m.manifest_id;
   kvBodyEl.innerHTML = `
-    <tr><td>Summary</td><td>${m.notes || 'No summary in manifest'}</td></tr>
-    <tr><td>Repository</td><td><a class="repo-link" href="${m.repo_url}" target="_blank" rel="noopener noreferrer">${m.repo_url}</a></td></tr>
-    <tr><td>Adapter</td><td>${m.adapter}</td></tr>
-    <tr><td>Commit SHA</td><td>${m.commit_sha}</td></tr>
-    <tr><td>OS Matrix</td><td>${m.supported_oses.join(', ')}</td></tr>
-    <tr><td>Egress Allow</td><td>${(m.declared_egress_domains || []).join(', ') || 'none'}</td></tr>
-    <tr><td>Env Keys</td><td>${(m.required_env_keys || []).join(', ') || 'none'}</td></tr>
-    <tr><td>Preflight Bins</td><td>${(m.preflight_binaries || []).join(', ') || 'none'}</td></tr>
+    <tr><td>Summary</td><td>${escHtml(m.notes || 'No summary in manifest')}</td></tr>
+    <tr><td>Repository</td><td><a class="repo-link" href="${escHtml(m.repo_url)}" target="_blank" rel="noopener noreferrer">${escHtml(m.repo_url)}</a></td></tr>
+    <tr><td>Adapter</td><td>${escHtml(m.adapter)}</td></tr>
+    <tr><td>Commit SHA</td><td>${escHtml(m.commit_sha)}</td></tr>
+    <tr><td>OS Matrix</td><td>${escHtml(m.supported_oses.join(', '))}</td></tr>
+    <tr><td>Egress Allow</td><td>${escHtml((m.declared_egress_domains || []).join(', ') || 'none')}</td></tr>
+    <tr><td>Env Keys</td><td>${escHtml((m.required_env_keys || []).join(', ') || 'none')}</td></tr>
+    <tr><td>Preflight Bins</td><td>${escHtml((m.preflight_binaries || []).join(', ') || 'none')}</td></tr>
     <tr><td>Budget Cap</td><td>$${Number(m.budget_cap_usd).toFixed(2)} USD</td></tr>
   `;
   runBtnEl.disabled = false;
@@ -1843,7 +1852,7 @@ function selectManifest(id) {
     showWorkbenchMode(live, `[LIVE SANDBOX READY] ${live.manifest_id} (${live.adapter})\nWork dir: ${live.work_dir}`);
   } else {
     showPreflightMode();
-    consoleEl.className = 'console-well';
+    consoleEl.className = 'console-well chamfer-box';
     consoleEl.textContent = 'Ready. Choose VERIFY (5-dimension scorecard + teardown) or START TRY SESSION (launches interactive sandbox workbench + File Manager).';
   }
 }
@@ -1862,7 +1871,7 @@ runBtnEl.addEventListener('click', async () => {
   if (!ACTIVE_ID) return;
   const targetId = ACTIVE_ID;
   runBtnEl.disabled = true; tryBtnEl.disabled = true;
-  consoleEl.className = 'console-well';
+  consoleEl.className = 'console-well chamfer-box';
   consoleEl.textContent = `[VERIFY] Provisioning isolated sandbox & egress proxy for ${targetId}...`;
   try {
     await ackActive(targetId);
@@ -1873,7 +1882,7 @@ runBtnEl.addEventListener('click', async () => {
     });
     const d = await res.json();
     const r = d.rubric || {};
-    consoleEl.className = 'console-well ' + (d.verdict || '');
+    consoleEl.className = 'console-well chamfer-box ' + (d.verdict || '');
     consoleEl.textContent =
       `VERDICT         : ${d.verdict}   |   GRADE: ${r.grade || '?'} (${r.total ?? 0}/100)\n` +
       `RUBRIC          : Setup ${r.setup_friction}/25 · OS ${r.cross_platform_parity}/20 · Egress ${r.egress_hygiene}/25 · Cost ${r.cost_transparency}/15 · Teardown ${r.clean_teardown}/15\n` +
@@ -1882,7 +1891,7 @@ runBtnEl.addEventListener('click', async () => {
       `VIOLATIONS      : ${(d.egress_violations || []).join(', ') || 'none'}\n` +
       `SUMMARY         : ${d.summary}`;
   } catch (e) {
-    consoleEl.className = 'console-well FAIL_INSTALL';
+    consoleEl.className = 'console-well chamfer-box FAIL_INSTALL';
     consoleEl.textContent = 'Verify error: ' + e;
   } finally {
     runBtnEl.disabled = false; tryBtnEl.disabled = false;
@@ -1893,7 +1902,7 @@ tryBtnEl.addEventListener('click', async () => {
   if (!ACTIVE_ID) return;
   const targetId = ACTIVE_ID;
   runBtnEl.disabled = true; tryBtnEl.disabled = true;
-  consoleEl.className = 'console-well';
+  consoleEl.className = 'console-well chamfer-box';
   consoleEl.textContent = `[TRY] Provisioning live isolated workbench for ${targetId}...`;
   try {
     await ackActive(targetId);
@@ -1904,7 +1913,7 @@ tryBtnEl.addEventListener('click', async () => {
     });
     if (!res.ok) {
       const msg = await res.text();
-      consoleEl.className = 'console-well FAIL_PREFLIGHT';
+      consoleEl.className = 'console-well chamfer-box FAIL_PREFLIGHT';
       consoleEl.textContent = msg;
     } else {
       const info = await res.json();
@@ -1918,7 +1927,7 @@ tryBtnEl.addEventListener('click', async () => {
       );
     }
   } catch (e) {
-    consoleEl.className = 'console-well FAIL_INSTALL';
+    consoleEl.className = 'console-well chamfer-box FAIL_INSTALL';
     consoleEl.textContent = 'Try error: ' + e;
   } finally {
     runBtnEl.disabled = false; tryBtnEl.disabled = false;
@@ -1965,6 +1974,7 @@ async function runWorkbenchCmd() {
       await loadFileManager(FM_CWD);
     }
   } finally {
+    await refreshTelemetry();
     wbRunBtn.disabled = false;
   }
 }
@@ -1994,6 +2004,7 @@ fmInstallBtn.addEventListener('click', async () => {
       await loadFileManager(FM_CWD);
     }
   } finally {
+    await refreshTelemetry();
     fmInstallBtn.disabled = false;
   }
 });
@@ -2053,7 +2064,7 @@ wbDestroyBtn.addEventListener('click', async () => {
     ACTIVE_SESSION = null;
     await refreshSessions();
     showPreflightMode();
-    consoleEl.className = 'console-well ' + (rep.teardown_diff_clean ? 'PASS' : 'FAIL_TEARDOWN');
+    consoleEl.className = 'console-well chamfer-box ' + (rep.teardown_diff_clean ? 'PASS' : 'FAIL_TEARDOWN');
     consoleEl.textContent =
       `[SESSION DESTROYED: ${rep.manifest_id}]\n` +
       `TEARDOWN CLEAN  : ${rep.teardown_diff_clean}\n` +
@@ -2082,7 +2093,7 @@ gcBtnEl.addEventListener('click', async () => {
     const res = await fetch('/api/gc', { method: 'POST' });
     const data = await res.json();
     showPreflightMode();
-    consoleEl.className = 'console-well PASS';
+    consoleEl.className = 'console-well chamfer-box PASS';
     consoleEl.textContent =
       `[GC ORPHANS COMPLETE]\n` +
       `Journals swept  : ${data.journals_swept}\n` +
@@ -2158,5 +2169,90 @@ mod tests {
         assert!(r2.starts_with("HTTP/1.1 200 OK"));
         assert!(r2.contains("usestrix/strix"));
         h2.abort();
+    }
+
+    #[tokio::test]
+    async fn ui_exposes_manifest_notes_and_fails_closed_on_unknown_session_endpoints() {
+        let tmp = tempdir().unwrap();
+        let state_dir = tmp.path().join("state");
+        let manifest_toml = r#"
+schema_version = "1.0"
+id = "demo/brief-ui"
+name = "brief-ui"
+category = "test"
+subcategory = "reference_only"
+episode = "2026-07-10"
+repo_url = "https://github.com/demo/brief-ui"
+commit_sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+adapter = "reference_only"
+os_matrix = ["linux", "macos", "windows"]
+required_env_keys = []
+declared_egress_domains = ["github.com"]
+budget_cap_usd = 0.0
+preflight_binaries = []
+notes = "Grounded UI description test"
+"#;
+        let parsed = RepoManifest::parse_and_validate(manifest_toml).unwrap();
+        let loaded = vec![LoadedManifest {
+            disclosure: parsed.preflight_disclosure(manifest_toml.as_bytes()),
+            manifest: parsed,
+            raw_bytes: manifest_toml.as_bytes().to_vec(),
+        }];
+        let state = UiState::load(loaded, state_dir);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            axum::serve(listener, build_router(state)).await.unwrap();
+        });
+
+        let list_resp = http_exchange(
+            addr,
+            "GET /api/manifests HTTP/1.1
+Host: 127.0.0.1
+Connection: close
+
+",
+        )
+        .await;
+        assert!(list_resp.contains("200 OK"), "manifests 200: {list_resp}");
+        assert!(list_resp.contains("Grounded UI description test"));
+        assert!(list_resp.contains("https://github.com/demo/brief-ui"));
+
+        let bad_body = r#"{"session_id":"nonexistent-session"}"#;
+        let tel_req = format!(
+            "POST /api/try/telemetry HTTP/1.1
+Host: 127.0.0.1
+Content-Type: application/json
+Content-Length: {}
+Connection: close
+
+{}",
+            bad_body.len(),
+            bad_body
+        );
+        let tel_resp = http_exchange(addr, &tel_req).await;
+        assert!(
+            tel_resp.contains("404 Not Found"),
+            "telemetry 404: {tel_resp}"
+        );
+
+        let brief_req = format!(
+            "POST /api/try/brief HTTP/1.1
+Host: 127.0.0.1
+Content-Type: application/json
+Content-Length: {}
+Connection: close
+
+{}",
+            bad_body.len(),
+            bad_body
+        );
+        let brief_resp = http_exchange(addr, &brief_req).await;
+        assert!(
+            brief_resp.contains("404 Not Found"),
+            "brief 404: {brief_resp}"
+        );
+
+        handle.abort();
     }
 }
