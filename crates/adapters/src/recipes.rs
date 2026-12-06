@@ -13,8 +13,63 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// Build per-language isolated environment variables so Python/Node/Agent/Container toolchains
-/// never pollute host caches, global packages, or ~/.claude configs.
+/// Parse the default/installed Rust toolchain name from a host `RUSTUP_HOME` directory
+/// so sandboxes reuse the already-installed host compiler instead of triggering network
+/// toolchain downloads from `static.rust-lang.org` into an empty sandbox `$HOME/.rustup`.
+pub fn resolve_rustup_toolchain_from_dir(rustup_home: &Path) -> Option<String> {
+    let settings = rustup_home.join("settings.toml");
+    if let Ok(raw) = fs::read_to_string(&settings) {
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("default_toolchain") {
+                if let Some(val) = rest.trim().strip_prefix('=') {
+                    let tc = val.trim().trim_matches('"').trim_matches('\'').trim();
+                    if !tc.is_empty() {
+                        return Some(tc.to_string());
+                    }
+                }
+            }
+        }
+    }
+    let tc_dir = rustup_home.join("toolchains");
+    if let Ok(entries) = fs::read_dir(&tc_dir) {
+        let mut names: Vec<String> = entries
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().is_dir())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        if let Some(first) = names.into_iter().next() {
+            return Some(first);
+        }
+    }
+    None
+}
+
+fn resolve_host_rustup_home() -> Option<PathBuf> {
+    if let Ok(val) = std::env::var("RUSTUP_HOME") {
+        let p = PathBuf::from(val);
+        if p.is_dir() {
+            return Some(p);
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let p = PathBuf::from(home).join(".rustup");
+        if p.is_dir() {
+            return Some(p);
+        }
+    }
+    let sys = PathBuf::from("/usr/local/rustup");
+    if sys.is_dir() {
+        return Some(sys);
+    }
+    None
+}
+
+/// Build universal per-language isolated environment variables so Python/Node/Rust/Go/Agent
+/// toolchains never pollute host caches, global packages, or ~/.claude configs — while
+/// reusing the host's pre-installed read-only Rustup toolchain (`RUSTUP_HOME` + `RUSTUP_TOOLCHAIN`)
+/// so `cargo` never attempts unapproved toolchain downloads from `static.rust-lang.org`.
 pub fn build_language_env(
     adapter: AdapterKind,
     paths: &SandboxPaths,
@@ -23,53 +78,81 @@ pub fn build_language_env(
     let mut env = BTreeMap::new();
     env.insert("HTTP_PROXY".to_string(), proxy_url.to_string());
     env.insert("HTTPS_PROXY".to_string(), proxy_url.to_string());
+    env.insert("http_proxy".to_string(), proxy_url.to_string());
+    env.insert("https_proxy".to_string(), proxy_url.to_string());
     env.insert("REPOFORGE_ADAPTER".to_string(), format!("{adapter:?}"));
 
-    match adapter {
-        AdapterKind::UvPython => {
-            env.insert(
-                "UV_CACHE_DIR".to_string(),
-                paths.xdg_cache.join("uv").display().to_string(),
-            );
-            env.insert(
-                "UV_PYTHON_INSTALL_DIR".to_string(),
-                paths.xdg_data.join("uv-python").display().to_string(),
-            );
-            env.insert(
-                "VIRTUAL_ENV".to_string(),
-                paths.root.join("venv").display().to_string(),
-            );
-            env.insert(
-                "PIP_CACHE_DIR".to_string(),
-                paths.xdg_cache.join("pip").display().to_string(),
-            );
+    // Python (uv / pip) isolated inside sandbox
+    env.insert(
+        "UV_CACHE_DIR".to_string(),
+        paths.xdg_cache.join("uv").display().to_string(),
+    );
+    env.insert(
+        "UV_PYTHON_INSTALL_DIR".to_string(),
+        paths.xdg_data.join("uv-python").display().to_string(),
+    );
+    env.insert("UV_PYTHON_DOWNLOADS".to_string(), "never".to_string());
+    env.insert(
+        "VIRTUAL_ENV".to_string(),
+        paths.root.join("venv").display().to_string(),
+    );
+    env.insert(
+        "PIP_CACHE_DIR".to_string(),
+        paths.xdg_cache.join("pip").display().to_string(),
+    );
+
+    // Node.js / npm / pnpm isolated inside sandbox
+    env.insert(
+        "NPM_CONFIG_CACHE".to_string(),
+        paths.xdg_cache.join("npm").display().to_string(),
+    );
+    env.insert(
+        "NPM_CONFIG_PREFIX".to_string(),
+        paths.xdg_data.join("npm-global").display().to_string(),
+    );
+    env.insert(
+        "PNPM_HOME".to_string(),
+        paths.xdg_data.join("pnpm").display().to_string(),
+    );
+    env.insert(
+        "COREPACK_HOME".to_string(),
+        paths.xdg_cache.join("corepack").display().to_string(),
+    );
+
+    // Rust (Cargo isolated inside sandbox; Rustup reuses host installed toolchain)
+    env.insert(
+        "CARGO_HOME".to_string(),
+        paths.root.join("cargo").display().to_string(),
+    );
+    env.insert(
+        "CARGO_TARGET_DIR".to_string(),
+        paths.root.join("target").display().to_string(),
+    );
+    if let Some(rustup_home) = resolve_host_rustup_home() {
+        if let Some(tc) = std::env::var("RUSTUP_TOOLCHAIN")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| resolve_rustup_toolchain_from_dir(&rustup_home))
+        {
+            env.insert("RUSTUP_TOOLCHAIN".to_string(), tc);
         }
-        AdapterKind::NodeEphemeral => {
-            env.insert(
-                "NPM_CONFIG_CACHE".to_string(),
-                paths.xdg_cache.join("npm").display().to_string(),
-            );
-            env.insert(
-                "NPM_CONFIG_PREFIX".to_string(),
-                paths.xdg_data.join("npm-global").display().to_string(),
-            );
-            env.insert(
-                "PNPM_HOME".to_string(),
-                paths.xdg_data.join("pnpm").display().to_string(),
-            );
-            env.insert(
-                "COREPACK_HOME".to_string(),
-                paths.xdg_cache.join("corepack").display().to_string(),
-            );
-        }
-        AdapterKind::AgentSkill => {
-            env.insert(
-                "CLAUDE_CONFIG_DIR".to_string(),
-                paths.xdg_config.join("claude").display().to_string(),
-            );
-        }
-        AdapterKind::Container | AdapterKind::NativeGuarded | AdapterKind::ReferenceOnly => {}
+        env.insert("RUSTUP_HOME".to_string(), rustup_home.display().to_string());
     }
+
+    // Go & Agent configs isolated inside sandbox
+    env.insert(
+        "GOPATH".to_string(),
+        paths.root.join("go").display().to_string(),
+    );
+    env.insert(
+        "GOMODCACHE".to_string(),
+        paths.xdg_cache.join("gomod").display().to_string(),
+    );
+    env.insert(
+        "CLAUDE_CONFIG_DIR".to_string(),
+        paths.xdg_config.join("claude").display().to_string(),
+    );
+
     env
 }
 
@@ -209,12 +292,12 @@ pub fn detect_install_recipe_for_dir(work_dir: &Path) -> Option<(&'static str, S
     } else if work_dir.join("pyproject.toml").is_file() {
         Some((
             "uv pip install (Python)",
-            "uv venv \"$VIRTUAL_ENV\" && uv pip install -e .".to_string(),
+            "uv venv --clear \"$VIRTUAL_ENV\" && uv pip install -e .".to_string(),
         ))
     } else if work_dir.join("requirements.txt").is_file() {
         Some((
             "uv pip install (requirements.txt)",
-            "uv venv \"$VIRTUAL_ENV\" && uv pip install -r requirements.txt".to_string(),
+            "uv venv --clear \"$VIRTUAL_ENV\" && uv pip install -r requirements.txt".to_string(),
         ))
     } else if work_dir.join("Cargo.toml").is_file() {
         Some(("cargo check (Rust)", "cargo check".to_string()))
@@ -569,5 +652,72 @@ impl LiveTrySession {
             egress_violations: snap.egress_violations,
             measured_token_spend_usd: snap.measured_spend_usd,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_rustup_toolchain_reads_settings_and_falls_back_to_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(
+            tmp.path().join("settings.toml"),
+            r#"default_toolchain = "stable-x86_64-unknown-linux-gnu""#,
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_rustup_toolchain_from_dir(tmp.path()).as_deref(),
+            Some("stable-x86_64-unknown-linux-gnu")
+        );
+
+        let tmp2 = tempfile::tempdir().unwrap();
+        fs::create_dir_all(
+            tmp2.path()
+                .join("toolchains/1.100.1-x86_64-unknown-linux-gnu"),
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_rustup_toolchain_from_dir(tmp2.path()).as_deref(),
+            Some("1.100.1-x86_64-unknown-linux-gnu")
+        );
+    }
+
+    #[test]
+    fn build_language_env_isolates_all_toolchains_for_native_guarded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = SandboxPaths {
+            root: tmp.path().to_path_buf(),
+            home: tmp.path().join("home"),
+            work_dir: tmp.path().join("work"),
+            xdg_config: tmp.path().join("xdg_config"),
+            xdg_data: tmp.path().join("xdg_data"),
+            xdg_cache: tmp.path().join("xdg_cache"),
+            tmp_dir: tmp.path().join("tmp"),
+        };
+        let env = build_language_env(AdapterKind::NativeGuarded, &paths, "http://127.0.0.1:9999");
+        assert!(env.get("CARGO_HOME").unwrap().ends_with("cargo"));
+        assert!(env.get("CARGO_TARGET_DIR").unwrap().ends_with("target"));
+        assert_eq!(
+            env.get("UV_PYTHON_DOWNLOADS").map(String::as_str),
+            Some("never")
+        );
+        assert!(env.contains_key("NPM_CONFIG_CACHE"));
+        assert!(env.contains_key("CLAUDE_CONFIG_DIR"));
+    }
+
+    #[test]
+    fn detect_install_recipe_is_idempotent_for_python_and_rust() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("pyproject.toml"), "[project]\nname='x'\n").unwrap();
+        let (_, cmd) = detect_install_recipe_for_dir(tmp.path()).unwrap();
+        assert!(cmd.contains("uv venv --clear"));
+
+        let tmp2 = tempfile::tempdir().unwrap();
+        fs::write(tmp2.path().join("Cargo.toml"), "[package]\nname='x'\n").unwrap();
+        let (label, cmd2) = detect_install_recipe_for_dir(tmp2.path()).unwrap();
+        assert_eq!(label, "cargo check (Rust)");
+        assert_eq!(cmd2, "cargo check");
     }
 }
