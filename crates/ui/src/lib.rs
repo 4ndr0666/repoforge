@@ -140,6 +140,7 @@ impl UiState {
 pub fn build_router(state: UiState) -> Router {
     Router::new()
         .route("/", get(index_html))
+        .route("/favicon.ico", get(favicon_svg))
         .route("/api/manifests", get(list_manifests))
         .route("/api/acknowledgements", get(list_acks))
         .route("/api/acknowledge", post(post_ack))
@@ -156,6 +157,16 @@ pub fn build_router(state: UiState) -> Router {
 
 async fn index_html() -> Html<&'static str> {
     Html(INDEX_HTML)
+}
+
+async fn favicon_svg() -> (
+    [(axum::http::header::HeaderName, &'static str); 1],
+    &'static str,
+) {
+    (
+        [(axum::http::header::CONTENT_TYPE, "image/svg+xml")],
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none"><rect width="128" height="128" rx="18" fill="#070a0e"/><path d="M 64,12 A 52,52 0 1 1 63.9,12 Z" stroke="#15FFFF" stroke-dasharray="21.78 21.78" stroke-width="3"/><path d="M64 30 L91.3 47 L91.3 81 L64 98 L36.7 81 L36.7 47 Z" stroke="#15FFFF" stroke-width="3.5"/><text x="64" y="69" text-anchor="middle" dominant-baseline="middle" fill="#15FFFF" font-size="56" font-weight="700" font-family="Georgia,serif">Ψ</text></svg>"##,
+    )
 }
 
 async fn list_manifests(State(state): State<UiState>) -> Json<Vec<PreflightDisclosure>> {
@@ -349,6 +360,7 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>REPOFORGE · Debossed Cyber-Industrial Verification Plate</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.ico">
 <style>
   :root {
     --plate-bg: #0b0f14;
