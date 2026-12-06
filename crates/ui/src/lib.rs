@@ -422,7 +422,7 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
     --ok-green: #22e5a8;
     --warn-amber: #e5a922;
     --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    --font-display: "Orbitron", "JetBrains Mono", sans-serif;
+    --font-display: "Cinzel Decorative", "Orbitron", Georgia, serif;
   }
 
   * {
@@ -515,7 +515,21 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
     color: var(--cold-text); user-select: none;
   }
   .repo-slot::before { content: ""; position: absolute; top: 0; left: 0; right: 10px; height: 1px; background: #1b222a; }
-  .repo-slot:hover { border-color: #36424f; color: #828f9c; }
+  .repo-slot:hover {
+    border-color: rgba(21, 255, 255, 0.48);
+    box-shadow:
+      inset 0 2px 10px rgba(0, 0, 0, 0.94),
+      inset 0 0 12px rgba(21, 255, 255, 0.14),
+      0 0 10px rgba(21, 255, 255, 0.12);
+    color: #9be8ee;
+  }
+  .repo-slot:hover .repo-id {
+    color: var(--accent-cyan);
+    text-shadow: 0 0 6px rgba(21, 255, 255, 0.45);
+  }
+  .repo-slot:hover::before {
+    background: rgba(21, 255, 255, 0.6);
+  }
 
   .repo-slot.active {
     background: #060b10; border-color: var(--cyan-edge);
@@ -549,6 +563,13 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
   .inspector-plate.energized {
     border-color: rgba(21, 255, 255, 0.35);
     box-shadow: inset 0 3px 12px rgba(0, 0, 0, 0.95), inset 0 0 18px rgba(21, 255, 255, 0.08);
+  }
+  .inspector-plate.workbench-active {
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    clip-path: none;
+    padding: 0;
   }
 
   .mode-view { display: flex; flex-direction: column; flex: 1; min-height: 0; }
@@ -630,9 +651,10 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
 
   /* BORDERLESS stdout viewport — sits completely flush inside the debossed trench */
   .wb-stdout {
-    flex: 1; min-height: 290px; max-height: 360px; overflow-y: auto;
-    padding: 12px 4px; background: transparent; border: none;
-    font-size: 12px; white-space: pre-wrap; color: #9deef2;
+    flex: 1; min-height: 310px; max-height: 390px; overflow-y: auto;
+    padding: 12px 2px; background: transparent; border: none; box-shadow: none;
+    font-size: 12px; white-space: pre-wrap; color: #a8f4f8;
+    text-shadow: 0 0 6px rgba(21, 255, 255, 0.22);
   }
   .wb-cursor {
     display: inline-block; width: 8px; height: 15px; background: var(--accent-cyan);
@@ -696,7 +718,7 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
             <path class="glyph-ring-1" d="M 64,12 A 52,52 0 1 1 63.9,12 Z" stroke-dasharray="21.78 21.78" stroke-width="2" />
             <path class="glyph-ring-2" d="M 64,20 A 44,44 0 1 1 63.9,20 Z" stroke-dasharray="10 10" stroke-width="1.5" opacity="0.7" />
             <path class="glyph-hex" d="M64 30 L91.3 47 L91.3 81 L64 98 L36.7 81 L36.7 47 Z" />
-            <text x="64" y="67" text-anchor="middle" dominant-baseline="middle" fill="var(--accent-cyan)" stroke="none" font-size="56" font-weight="700" font-family="Georgia, serif">Ψ</text>
+            <text x="64" y="67" text-anchor="middle" dominant-baseline="middle" fill="var(--accent-cyan)" stroke="none" font-size="56" font-weight="700" font-family="'Cinzel Decorative', Georgia, serif">Ψ</text>
           </svg>
         </div>
         <div>
@@ -858,6 +880,7 @@ function updateTelemetry(domains, violations, spend, cap) {
 }
 
 function showPreflightMode() {
+  inspEl.classList.remove('workbench-active');
   workbenchView.classList.add('hidden');
   preflightView.classList.remove('hidden');
   const existing = SESSIONS.find(s => s.manifest_id === ACTIVE_ID);
@@ -870,6 +893,7 @@ async function showWorkbenchMode(session, initialBanner) {
   preflightView.classList.add('hidden');
   workbenchView.classList.remove('hidden');
   inspEl.classList.add('energized');
+  inspEl.classList.add('workbench-active');
   wbTargetTag.textContent = session.manifest_id;
   updateTelemetry(
     session.observed_egress_domains,
