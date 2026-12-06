@@ -373,14 +373,32 @@ mod tests {
         m.provision_cmd = Some(vec![
             "sh".into(),
             "-c".into(),
-            "echo ready > hello.txt".into(),
+            "mkdir -p sub && echo ready > sub/hello.txt && echo '{}' > package.json".into(),
         ]);
 
-        let session = LiveTrySession::start(&m, tmp.path(), HostOs::current())
+        let mut session = LiveTrySession::start(&m, tmp.path(), HostOs::current())
             .await
             .expect("start try session");
         let work_dir = session.info.work_dir.clone();
-        assert!(work_dir.join("hello.txt").is_file());
+        assert!(work_dir.join("sub/hello.txt").is_file());
+        assert_eq!(
+            session.info.detected_recipe.as_deref(),
+            Some("npm install (Node.js)")
+        );
+
+        let root_ls = session.list_sandbox_dir("").expect("list root");
+        assert!(root_ls.entries.iter().any(|e| e.name == "sub/" && e.is_dir));
+        let sub_ls = session.list_sandbox_dir("sub").expect("list sub");
+        assert_eq!(sub_ls.parent_rel.as_deref(), Some(""));
+        assert!(sub_ls.entries.iter().any(|e| e.name == "hello.txt"));
+        assert!(session.list_sandbox_dir("../..").is_err());
+
+        let out = session
+            .exec_command_in("cat hello.txt", Some("sub"))
+            .await
+            .expect("exec in sub");
+        assert_eq!(out.exit_code, 0);
+        assert_eq!(out.stdout.trim(), "ready");
 
         let report = session.destroy();
         assert!(report.teardown_diff_clean);

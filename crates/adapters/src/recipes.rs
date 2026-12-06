@@ -1,7 +1,8 @@
 //! Per-language isolated environment recipes and interactive TrySession lifecycle
-//! with in-sandbox command execution, safe file browsing, and optional desktop terminal launch.
+//! with navigable File Manager, auto-detected language INSTALL DEPS, in-sandbox exec,
+//! and optional native desktop terminal launch.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Local, Utc};
 use repoforge_core::manifest::RepoManifest;
 use repoforge_core::proxy::{EgressBudgetProxy, ProxyPolicy};
 use repoforge_core::sandbox::{SandboxPaths, SandboxRun};
@@ -73,15 +74,39 @@ pub fn build_language_env(
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileEntry {
+    pub name: String,
+    pub rel_path: String,
+    pub is_dir: bool,
+    pub permissions: String,
+    pub size_bytes: u64,
+    pub size_human: String,
+    pub modified: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DirListing {
+    pub cwd_rel: String,
+    pub parent_rel: Option<String>,
+    pub entries: Vec<FileEntry>,
+    pub detected_recipe: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrySessionInfo {
     pub session_id: String,
     pub manifest_id: String,
     pub commit_sha: String,
     pub adapter: AdapterKind,
+    pub budget_cap_usd: f64,
     pub work_dir: PathBuf,
     pub proxy_url: String,
     pub isolated_shell_cmd: String,
     pub top_level_files: Vec<String>,
+    pub detected_recipe: Option<String>,
+    pub observed_egress_domains: Vec<String>,
+    pub egress_violations: Vec<String>,
+    pub measured_token_spend_usd: f64,
     pub started_at: DateTime<Utc>,
     pub status: String,
 }
@@ -90,6 +115,7 @@ pub struct TrySessionInfo {
 pub struct ExecOutput {
     pub session_id: String,
     pub command: String,
+    pub cwd_rel: String,
     pub exit_code: i32,
     pub stdout: String,
     pub stderr: String,
@@ -113,6 +139,96 @@ pub struct LiveTrySession {
     sandbox: SandboxRun,
     proxy: EgressBudgetProxy,
     extra_env: BTreeMap<String, String>,
+}
+
+fn format_size(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1}M", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{:.1}K", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes}B")
+    }
+}
+
+fn format_permissions(meta: &fs::Metadata) -> String {
+    let kind = if meta.is_dir() { 'd' } else { '-' };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = meta.permissions().mode();
+        let bits = [
+            (0o400, 'r'),
+            (0o200, 'w'),
+            (0o100, 'x'),
+            (0o040, 'r'),
+            (0o020, 'w'),
+            (0o010, 'x'),
+            (0o004, 'r'),
+            (0o002, 'w'),
+            (0o001, 'x'),
+        ];
+        let mut s = String::with_capacity(10);
+        s.push(kind);
+        for (mask, ch) in bits {
+            s.push(if mode & mask != 0 { ch } else { '-' });
+        }
+        s
+    }
+    #[cfg(not(unix))]
+    {
+        if meta.permissions().readonly() {
+            format!("{kind}r--r--r--")
+        } else {
+            format!("{kind}rw-r--r--")
+        }
+    }
+}
+
+fn format_modified(meta: &fs::Metadata) -> String {
+    meta.modified()
+        .ok()
+        .map(|st| {
+            let dt: DateTime<Local> = st.into();
+            dt.format("%b %e %H:%M").to_string()
+        })
+        .unwrap_or_else(|| "—".to_string())
+}
+
+pub fn detect_install_recipe_for_dir(work_dir: &Path) -> Option<(&'static str, String)> {
+    if work_dir.join("package-lock.json").is_file() {
+        Some((
+            "npm ci (Node.js)",
+            "npm ci --no-audit --no-fund".to_string(),
+        ))
+    } else if work_dir.join("package.json").is_file() {
+        Some((
+            "npm install (Node.js)",
+            "npm install --no-audit --no-fund".to_string(),
+        ))
+    } else if work_dir.join("pyproject.toml").is_file() {
+        Some((
+            "uv pip install (Python)",
+            "uv venv \"$VIRTUAL_ENV\" && uv pip install -e .".to_string(),
+        ))
+    } else if work_dir.join("requirements.txt").is_file() {
+        Some((
+            "uv pip install (requirements.txt)",
+            "uv venv \"$VIRTUAL_ENV\" && uv pip install -r requirements.txt".to_string(),
+        ))
+    } else if work_dir.join("Cargo.toml").is_file() {
+        Some(("cargo check (Rust)", "cargo check".to_string()))
+    } else if work_dir.join("Dockerfile").is_file()
+        || work_dir.join("docker-compose.yml").is_file()
+        || work_dir.join("compose.yaml").is_file()
+    {
+        Some((
+            "container inspect (Podman/Docker)",
+            "ls -la Dockerfile* *compose* 2>/dev/null; echo 'Container files ready; run podman/docker build in sandbox terminal.'".to_string(),
+        ))
+    } else {
+        None
+    }
 }
 
 fn list_top_level(dir: &Path) -> Vec<String> {
@@ -230,16 +346,24 @@ impl LiveTrySession {
         );
 
         let top_level_files = list_top_level(&sandbox.paths.work_dir);
+        let detected_recipe = detect_install_recipe_for_dir(&sandbox.paths.work_dir)
+            .map(|(label, _)| label.to_string());
+        let snap = proxy.snapshot();
 
         let info = TrySessionInfo {
             session_id: sandbox.run_id.clone(),
             manifest_id: manifest.id.clone(),
             commit_sha: manifest.commit_sha.clone(),
             adapter: manifest.adapter,
+            budget_cap_usd: manifest.budget_cap_usd,
             work_dir: sandbox.paths.work_dir.clone(),
             proxy_url,
             isolated_shell_cmd,
             top_level_files,
+            detected_recipe,
+            observed_egress_domains: snap.observed_domains.into_iter().collect(),
+            egress_violations: snap.egress_violations,
+            measured_token_spend_usd: snap.measured_spend_usd,
             started_at: Utc::now(),
             status: "RUNNING".to_string(),
         };
@@ -252,20 +376,113 @@ impl LiveTrySession {
         })
     }
 
-    /// Execute an arbitrary shell command strictly inside this isolated sandbox + proxy.
-    pub async fn exec_command(&mut self, command: &str) -> Result<ExecOutput, String> {
+    fn resolve_inside_work_dir(&self, rel_path: &str) -> Result<(PathBuf, PathBuf), String> {
+        let base = fs::canonicalize(&self.sandbox.paths.work_dir)
+            .map_err(|e| format!("work_dir canonicalize: {e}"))?;
+        let clean = rel_path.trim().trim_start_matches('/');
+        let target = if clean.is_empty() || clean == "." {
+            base.clone()
+        } else {
+            fs::canonicalize(base.join(clean))
+                .map_err(|e| format!("path not found '{clean}': {e}"))?
+        };
+        if !target.starts_with(&base) {
+            return Err("path traversal outside sandbox work_dir is forbidden".to_string());
+        }
+        Ok((base, target))
+    }
+
+    /// Structured directory listing for the HUD File Manager (PERMISSIONS | SIZE | MODIFIED | NAME).
+    pub fn list_sandbox_dir(&self, rel_path: &str) -> Result<DirListing, String> {
+        let (base, target) = self.resolve_inside_work_dir(rel_path)?;
+        if !target.is_dir() {
+            return Err(format!("'{}' is not a directory", rel_path));
+        }
+        let rel_current = target
+            .strip_prefix(&base)
+            .unwrap_or(Path::new(""))
+            .to_string_lossy()
+            .replace('\\', "/");
+        let parent_rel = if rel_current.is_empty() {
+            None
+        } else {
+            let p = Path::new(&rel_current)
+                .parent()
+                .map(|x| x.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default();
+            Some(p)
+        };
+
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(&target).map_err(|e| format!("read_dir: {e}"))? {
+            let Ok(entry) = entry else { continue };
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name == ".git" {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            let is_dir = meta.is_dir();
+            let size_bytes = meta.len();
+            let rel_child = if rel_current.is_empty() {
+                name.clone()
+            } else {
+                format!("{rel_current}/{name}")
+            };
+            entries.push(FileEntry {
+                name: if is_dir { format!("{name}/") } else { name },
+                rel_path: rel_child,
+                is_dir,
+                permissions: format_permissions(&meta),
+                size_bytes,
+                size_human: format_size(size_bytes),
+                modified: format_modified(&meta),
+            });
+        }
+        entries.sort_by(|a, b| {
+            b.is_dir
+                .cmp(&a.is_dir)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+
+        let detected_recipe =
+            detect_install_recipe_for_dir(&base).map(|(label, _)| label.to_string());
+
+        Ok(DirListing {
+            cwd_rel: rel_current,
+            parent_rel,
+            entries,
+            detected_recipe,
+        })
+    }
+
+    /// Execute an arbitrary shell command inside this isolated sandbox + proxy, optionally anchored to a subdirectory.
+    pub async fn exec_command_in(
+        &mut self,
+        command: &str,
+        rel_cwd: Option<&str>,
+    ) -> Result<ExecOutput, String> {
+        let cwd_rel = rel_cwd.unwrap_or("").trim().trim_start_matches('/');
+        let full_cmd = if cwd_rel.is_empty() || cwd_rel == "." {
+            command.to_string()
+        } else {
+            let (_base, target) = self.resolve_inside_work_dir(cwd_rel)?;
+            format!("cd '{}' && {}", target.display(), command)
+        };
+
         let out = self
             .sandbox
-            .run_command(
-                "sh",
-                &["-c".to_string(), command.to_string()],
-                &self.extra_env,
-            )
+            .run_command_async("sh", &["-c".to_string(), full_cmd], &self.extra_env)
+            .await
             .map_err(|e| format!("exec error: {e}"))?;
         let snap = self.proxy.snapshot();
+        self.info.observed_egress_domains = snap.observed_domains.iter().cloned().collect();
+        self.info.egress_violations = snap.egress_violations.clone();
+        self.info.measured_token_spend_usd = snap.measured_spend_usd;
+
         Ok(ExecOutput {
             session_id: self.info.session_id.clone(),
             command: command.to_string(),
+            cwd_rel: cwd_rel.to_string(),
             exit_code: out.status.code().unwrap_or(-1),
             stdout: String::from_utf8_lossy(&out.stdout)
                 .chars()
@@ -281,16 +498,22 @@ impl LiveTrySession {
         })
     }
 
+    pub async fn exec_command(&mut self, command: &str) -> Result<ExecOutput, String> {
+        self.exec_command_in(command, None).await
+    }
+
+    /// Run auto-detected per-language dependency install inside the isolated sandbox.
+    pub async fn install_deps(&mut self) -> Result<ExecOutput, String> {
+        let Some((_label, cmd)) = detect_install_recipe_for_dir(&self.sandbox.paths.work_dir)
+        else {
+            return Err("No automated language recipe detected (no package.json, pyproject.toml, requirements.txt, Cargo.toml, or Dockerfile found).".to_string());
+        };
+        self.exec_command_in(&cmd, None).await
+    }
+
     /// Read a text file safely inside work_dir (prevents path traversal).
     pub fn read_sandbox_file(&self, rel_path: &str) -> Result<String, String> {
-        let clean = rel_path.trim_start_matches('/');
-        let base = fs::canonicalize(&self.sandbox.paths.work_dir)
-            .map_err(|e| format!("work_dir canonicalize: {e}"))?;
-        let target = fs::canonicalize(base.join(clean))
-            .map_err(|e| format!("file not found '{clean}': {e}"))?;
-        if !target.starts_with(&base) {
-            return Err("path traversal outside sandbox work_dir is forbidden".to_string());
-        }
+        let (_base, target) = self.resolve_inside_work_dir(rel_path)?;
         if target.is_dir() {
             let entries = list_top_level(&target);
             return Ok(entries.join("\n"));
