@@ -1,4 +1,5 @@
-//! Per-language isolated environment recipes and interactive TrySession lifecycle.
+//! Per-language isolated environment recipes and interactive TrySession lifecycle
+//! with in-sandbox command execution, safe file browsing, and optional desktop terminal launch.
 
 use chrono::{DateTime, Utc};
 use repoforge_core::manifest::RepoManifest;
@@ -7,7 +8,9 @@ use repoforge_core::sandbox::{SandboxPaths, SandboxRun};
 use repoforge_core::verdict::{AdapterKind, HostOs};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 /// Build per-language isolated environment variables so Python/Node/Agent/Container toolchains
 /// never pollute host caches, global packages, or ~/.claude configs.
@@ -78,8 +81,21 @@ pub struct TrySessionInfo {
     pub work_dir: PathBuf,
     pub proxy_url: String,
     pub isolated_shell_cmd: String,
+    pub top_level_files: Vec<String>,
     pub started_at: DateTime<Utc>,
     pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExecOutput {
+    pub session_id: String,
+    pub command: String,
+    pub exit_code: i32,
+    pub stdout: String,
+    pub stderr: String,
+    pub observed_egress_domains: Vec<String>,
+    pub egress_violations: Vec<String>,
+    pub measured_token_spend_usd: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -96,6 +112,26 @@ pub struct LiveTrySession {
     pub info: TrySessionInfo,
     sandbox: SandboxRun,
     proxy: EgressBudgetProxy,
+    extra_env: BTreeMap<String, String>,
+}
+
+fn list_top_level(dir: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return vec![];
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name == ".git" {
+                return None;
+            }
+            let suffix = if e.path().is_dir() { "/" } else { "" };
+            Some(format!("{name}{suffix}"))
+        })
+        .collect();
+    names.sort();
+    names
 }
 
 impl LiveTrySession {
@@ -191,6 +227,8 @@ impl LiveTrySession {
             sandbox.paths.work_dir.display(),
         );
 
+        let top_level_files = list_top_level(&sandbox.paths.work_dir);
+
         let info = TrySessionInfo {
             session_id: sandbox.run_id.clone(),
             manifest_id: manifest.id.clone(),
@@ -199,6 +237,7 @@ impl LiveTrySession {
             work_dir: sandbox.paths.work_dir.clone(),
             proxy_url,
             isolated_shell_cmd,
+            top_level_files,
             started_at: Utc::now(),
             status: "RUNNING".to_string(),
         };
@@ -207,7 +246,86 @@ impl LiveTrySession {
             info,
             sandbox,
             proxy,
+            extra_env,
         })
+    }
+
+    /// Execute an arbitrary shell command strictly inside this isolated sandbox + proxy.
+    pub fn exec_command(&mut self, command: &str) -> Result<ExecOutput, String> {
+        let out = self
+            .sandbox
+            .run_command(
+                "sh",
+                &["-c".to_string(), command.to_string()],
+                &self.extra_env,
+            )
+            .map_err(|e| format!("exec error: {e}"))?;
+        let snap = self.proxy.snapshot();
+        Ok(ExecOutput {
+            session_id: self.info.session_id.clone(),
+            command: command.to_string(),
+            exit_code: out.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&out.stdout)
+                .chars()
+                .take(16384)
+                .collect(),
+            stderr: String::from_utf8_lossy(&out.stderr)
+                .chars()
+                .take(8192)
+                .collect(),
+            observed_egress_domains: snap.observed_domains.into_iter().collect(),
+            egress_violations: snap.egress_violations,
+            measured_token_spend_usd: snap.measured_spend_usd,
+        })
+    }
+
+    /// Read a text file safely inside work_dir (prevents path traversal).
+    pub fn read_sandbox_file(&self, rel_path: &str) -> Result<String, String> {
+        let clean = rel_path.trim_start_matches('/');
+        let base = fs::canonicalize(&self.sandbox.paths.work_dir)
+            .map_err(|e| format!("work_dir canonicalize: {e}"))?;
+        let target = fs::canonicalize(base.join(clean))
+            .map_err(|e| format!("file not found '{clean}': {e}"))?;
+        if !target.starts_with(&base) {
+            return Err("path traversal outside sandbox work_dir is forbidden".to_string());
+        }
+        if target.is_dir() {
+            let entries = list_top_level(&target);
+            return Ok(entries.join("\n"));
+        }
+        let bytes = fs::read(&target).map_err(|e| format!("read error: {e}"))?;
+        Ok(String::from_utf8_lossy(&bytes)
+            .chars()
+            .take(32768)
+            .collect())
+    }
+
+    /// Best-effort launch of a native host terminal emulator directly inside the isolated sandbox.
+    pub fn launch_desktop_terminal(&self) -> Result<String, String> {
+        let shell = &self.info.isolated_shell_cmd;
+        let candidates: &[(&str, &[&str])] = &[
+            ("kitty", &["sh", "-c"]),
+            ("alacritty", &["-e", "sh", "-c"]),
+            ("foot", &["sh", "-c"]),
+            ("wezterm", &["start", "--", "sh", "-c"]),
+            ("ghostty", &["-e", "sh", "-c"]),
+            ("gnome-terminal", &["--", "sh", "-c"]),
+            ("konsole", &["-e", "sh", "-c"]),
+            ("xterm", &["-e", "sh", "-c"]),
+        ];
+        for (bin, args) in candidates {
+            if crate::binary_exists_on_path(bin) {
+                let mut cmd = Command::new(bin);
+                cmd.args(*args)
+                    .arg(shell)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                cmd.spawn()
+                    .map_err(|e| format!("failed to spawn {bin}: {e}"))?;
+                return Ok(format!("Launched {bin} inside isolated sandbox."));
+            }
+        }
+        Err("No supported desktop terminal found on PATH; use the built-in web shell or Copy Shell Cmd.".to_string())
     }
 
     pub fn destroy(self) -> DestroyReport {

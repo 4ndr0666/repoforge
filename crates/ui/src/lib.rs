@@ -8,7 +8,7 @@ use axum::response::Html;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use repoforge_adapters::execute_manifest;
-use repoforge_adapters::recipes::{DestroyReport, LiveTrySession, TrySessionInfo};
+use repoforge_adapters::recipes::{DestroyReport, ExecOutput, LiveTrySession, TrySessionInfo};
 use repoforge_core::manifest::{PreflightDisclosure, RepoManifest};
 use repoforge_core::sandbox::{GcReport, SandboxRun};
 use repoforge_core::scorecard::Scorecard;
@@ -55,6 +55,29 @@ pub struct VerifyRequest {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct StopSessionRequest {
     pub session_id: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ExecRequest {
+    pub session_id: String,
+    pub command: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ReadFileRequest {
+    pub session_id: String,
+    pub path: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ReadFileResponse {
+    pub path: String,
+    pub content: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct TerminalLaunchResponse {
+    pub message: String,
 }
 
 pub fn load_manifests_from_dir(dir: &Path) -> Vec<LoadedManifest> {
@@ -123,6 +146,9 @@ pub fn build_router(state: UiState) -> Router {
         .route("/api/verify", post(post_verify))
         .route("/api/sessions", get(list_sessions))
         .route("/api/try/start", post(post_try_start))
+        .route("/api/try/exec", post(post_try_exec))
+        .route("/api/try/file", post(post_try_file))
+        .route("/api/try/open-terminal", post(post_try_open_terminal))
         .route("/api/try/stop", post(post_try_stop))
         .route("/api/gc", post(post_gc))
         .with_state(state)
@@ -237,6 +263,60 @@ async fn post_try_start(
         .expect("sessions lock")
         .insert(info.session_id.clone(), session);
     Ok(Json(info))
+}
+
+async fn post_try_exec(
+    State(state): State<UiState>,
+    Json(req): Json<ExecRequest>,
+) -> Result<Json<ExecOutput>, (StatusCode, String)> {
+    let mut guard = state.sessions.lock().expect("sessions lock");
+    let Some(session) = guard.get_mut(&req.session_id) else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            format!("session '{}' not found", req.session_id),
+        ));
+    };
+    session
+        .exec_command(&req.command)
+        .map(Json)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))
+}
+
+async fn post_try_file(
+    State(state): State<UiState>,
+    Json(req): Json<ReadFileRequest>,
+) -> Result<Json<ReadFileResponse>, (StatusCode, String)> {
+    let guard = state.sessions.lock().expect("sessions lock");
+    let Some(session) = guard.get(&req.session_id) else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            format!("session '{}' not found", req.session_id),
+        ));
+    };
+    let content = session
+        .read_sandbox_file(&req.path)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(ReadFileResponse {
+        path: req.path,
+        content,
+    }))
+}
+
+async fn post_try_open_terminal(
+    State(state): State<UiState>,
+    Json(req): Json<StopSessionRequest>,
+) -> Result<Json<TerminalLaunchResponse>, (StatusCode, String)> {
+    let guard = state.sessions.lock().expect("sessions lock");
+    let Some(session) = guard.get(&req.session_id) else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            format!("session '{}' not found", req.session_id),
+        ));
+    };
+    let message = session
+        .launch_desktop_terminal()
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(TerminalLaunchResponse { message }))
 }
 
 async fn post_try_stop(
@@ -355,7 +435,7 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
   }
   .telemetry-chip strong { color: var(--accent-cyan); font-weight: 600; }
 
-  .workstation { display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 18px; align-items: start; }
+  .workstation { display: grid; grid-template-columns: 1.05fr 0.95fr; gap: 18px; align-items: start; }
   @media (max-width: 960px) { .workstation { grid-template-columns: 1fr; } }
 
   .panel-label {
@@ -363,7 +443,7 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
     color: var(--cold-muted); margin: 0 0 10px 2px; display: flex; justify-content: space-between;
   }
 
-  .repo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(265px, 1fr)); gap: 10px; }
+  .repo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(255px, 1fr)); gap: 10px; }
 
   .repo-slot {
     position: relative; cursor: pointer; padding: 12px 14px;
@@ -440,6 +520,8 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
   }
   .btn-try:hover:not(:disabled) { background: rgba(34, 229, 168, 0.16); color: #eafff7; }
 
+  .btn-sm { width: auto; padding: 6px 10px; font-size: 10px; letter-spacing: 0.1em; }
+
   .btn-destructive {
     width: auto; padding: 6px 12px; font-size: 11px;
     background: rgba(24, 6, 14, 0.85); color: var(--alert-red);
@@ -452,6 +534,7 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
     margin-top: 14px; padding: 12px 14px; background: #04070a;
     border: 1px solid #1a2129; box-shadow: inset 0 3px 10px rgba(0, 0, 0, 0.95);
     font-size: 12px; white-space: pre-wrap; color: #7c8996; min-height: 115px;
+    max-height: 300px; overflow-y: auto;
   }
   .console-well.PASS { border-color: rgba(34, 229, 168, 0.5); color: var(--ok-green); }
   .console-well.UNSUPPORTED_OS, .console-well.FAIL_PREFLIGHT { border-color: rgba(229, 169, 34, 0.5); color: var(--warn-amber); }
@@ -460,13 +543,23 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
 
   .sessions-box { margin-top: 16px; border-top: 1px solid #1a2129; padding-top: 12px; }
   .session-item {
-    padding: 10px; margin-top: 8px; background: #05090d; border: 1px solid rgba(34, 229, 168, 0.35);
+    padding: 12px; margin-top: 8px; background: #05090d; border: 1px solid rgba(34, 229, 168, 0.4);
+    box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.95), inset 0 0 12px rgba(34, 229, 168, 0.08);
     font-size: 11px; color: #b7d7de;
   }
-  .session-cmd {
-    margin: 6px 0; padding: 6px; background: #020406; border: 1px solid #162029;
-    color: var(--accent-cyan); word-break: break-all; font-size: 10px;
+  .file-chips { display: flex; flex-wrap: wrap; gap: 5px; margin: 8px 0; }
+  .file-chip {
+    background: #081118; border: 1px solid #1d323d; color: #8fe8ee;
+    padding: 3px 7px; font-size: 10px; cursor: pointer; font-family: var(--font-mono);
   }
+  .file-chip:hover { border-color: var(--accent-cyan); color: #ffffff; }
+  .shell-row { display: flex; gap: 6px; margin: 8px 0; }
+  .shell-input {
+    flex: 1; background: #020406; border: 1px solid #1f2e38; color: var(--accent-cyan);
+    padding: 7px 10px; font-family: var(--font-mono); font-size: 11px; outline: none;
+  }
+  .shell-input:focus { border-color: var(--accent-cyan); box-shadow: inset 0 0 8px rgba(21, 255, 255, 0.16); }
+  .session-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 </style>
 </head>
 <body>
@@ -483,7 +576,7 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
         </div>
         <div>
           <h1 class="brand-title">REPOFORGE</h1>
-          <div class="brand-sub">SANDBOX TRY ORCHESTRATOR &amp; 5-DIMENSION EVIDENCE HARNESS · 127.0.0.1</div>
+          <div class="brand-sub">INTERACTIVE SANDBOX TRY WORKBENCH &amp; 5-DIMENSION EVIDENCE HARNESS · 127.0.0.1</div>
         </div>
       </div>
       <div class="header-actions">
@@ -507,7 +600,7 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
         <h2 id="insp-title" class="insp-title">SELECT A REPOSITORY SLOT</h2>
         <table class="kv-table" id="kv-table">
           <tbody>
-            <tr><td>Status</td><td>All slots cold. Click any debossed slot to inspect permissions, run a 5-dimension Scorecard Verify, or launch a persistent isolated Try Session.</td></tr>
+            <tr><td>Status</td><td>All slots cold. Click any debossed slot to inspect permissions, run a 5-dimension Scorecard Verify, or launch an interactive Sandbox Try Workbench.</td></tr>
           </tbody>
         </table>
         <div class="action-pair">
@@ -516,8 +609,8 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
         </div>
         <div id="console-well" class="console-well">Awaiting operator target selection...</div>
         <div class="sessions-box">
-          <div class="panel-label"><span>03 // ACTIVE ISOLATED TRY SESSIONS</span></div>
-          <div id="sessions-list" style="font-size:11px;color:#414a54;">No active Try sessions.</div>
+          <div class="panel-label"><span>03 // LIVE SANDBOX WORKBENCH (INTERACTIVE TRY SESSIONS)</span></div>
+          <div id="sessions-list" style="font-size:11px;color:#414a54;">No active Try sessions. Click START TRY SESSION above to launch an interactive sandbox.</div>
         </div>
       </aside>
     </div>
@@ -581,7 +674,7 @@ function selectManifest(id) {
   runBtnEl.disabled = false;
   tryBtnEl.disabled = false;
   consoleEl.className = 'console-well';
-  consoleEl.textContent = 'Ready. Choose VERIFY (automated scorecard + immediate teardown) or START TRY SESSION (keeps isolated sandbox live until you click DESTROY).';
+  consoleEl.textContent = 'Ready. Choose VERIFY (automated scorecard + teardown) or START TRY SESSION (launches live interactive sandbox workbench below).';
 }
 
 async function ackActive(id) {
@@ -630,7 +723,7 @@ tryBtnEl.addEventListener('click', async () => {
   const targetId = ACTIVE_ID;
   runBtnEl.disabled = true; tryBtnEl.disabled = true;
   consoleEl.className = 'console-well';
-  consoleEl.textContent = `[TRY] Provisioning persistent isolated sandbox for ${targetId}...`;
+  consoleEl.textContent = `[TRY] Provisioning live isolated workbench for ${targetId}...`;
   try {
     await ackActive(targetId);
     const res = await fetch('/api/try/start', {
@@ -646,11 +739,10 @@ tryBtnEl.addEventListener('click', async () => {
       const info = await res.json();
       consoleEl.className = 'console-well PASS';
       consoleEl.textContent =
-        `[TRY SESSION LIVE]\n` +
-        `SESSION ID : ${info.session_id}\n` +
-        `WORK DIR   : ${info.work_dir}\n` +
-        `PROXY URL  : ${info.proxy_url}\n` +
-        `Paste the isolated shell command below into a terminal to test safely. Click DESTROY SESSION when finished.`;
+        `[TRY WORKBENCH LAUNCHED]\n` +
+        `TARGET    : ${info.manifest_id} (${info.adapter})\n` +
+        `FILES     : ${(info.top_level_files || []).length} top-level entries ready in sandbox\n` +
+        `Use the interactive shell or file chips below, or click OPEN TERMINAL to pop a native desktop terminal.`;
       await refreshSessions();
     }
   } catch (e) {
@@ -665,21 +757,98 @@ async function refreshSessions() {
   const list = await fetch('/api/sessions').then(r => r.json());
   sessionCountEl.textContent = String(list.length);
   if (!list.length) {
-    sessionsListEl.textContent = 'No active Try sessions.';
+    sessionsListEl.textContent = 'No active Try sessions. Click START TRY SESSION above to launch an interactive sandbox.';
     return;
   }
   sessionsListEl.innerHTML = '';
   for (const s of list) {
     const div = document.createElement('div');
     div.className = 'session-item';
+    const filesHtml = (s.top_level_files || [])
+      .slice(0, 18)
+      .map(f => `<button type="button" class="file-chip" data-file="${f}">${f}</button>`)
+      .join('');
     div.innerHTML = `
-      <div><strong>${s.manifest_id}</strong> (${s.adapter}) · Egress Proxy (HTTP_PROXY): <code>${s.proxy_url}</code></div>
-      <div class="session-cmd">${s.isolated_shell_cmd}</div>
-      <div style="display:flex;gap:8px;margin-top:6px;">
-        <button class="btn-chamfer copy-cmd-btn" style="width:auto;padding:6px 12px;font-size:11px;" type="button">COPY SHELL CMD</button>
-        <button class="btn-chamfer btn-destructive destroy-btn" type="button">DESTROY SESSION</button>
+      <div><strong>${s.manifest_id}</strong> (${s.adapter}) · Egress Proxy: <code>${s.proxy_url}</code></div>
+      <div class="file-chips">${filesHtml || '<span style="color:#525d68">(empty work dir)</span>'}</div>
+      <div class="shell-row">
+        <input type="text" class="shell-input" placeholder="Run command inside isolated sandbox (e.g. ls -la, git status, cat README.md)" value="ls -la" />
+        <button type="button" class="btn-chamfer btn-sm exec-btn">RUN</button>
+      </div>
+      <div class="session-actions">
+        <button type="button" class="btn-chamfer btn-try btn-sm term-btn">OPEN TERMINAL</button>
+        <button type="button" class="btn-chamfer btn-sm copy-cmd-btn">COPY SHELL CMD</button>
+        <button type="button" class="btn-chamfer btn-destructive destroy-btn">DESTROY SESSION</button>
       </div>
     `;
+
+    // Clickable sandbox file viewer
+    div.querySelectorAll('.file-chip').forEach(chip => {
+      chip.addEventListener('click', async () => {
+        const rel = chip.getAttribute('data-file');
+        consoleEl.className = 'console-well';
+        consoleEl.textContent = `[READING ${rel}]...`;
+        const res = await fetch('/api/try/file', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ session_id: s.session_id, path: rel })
+        });
+        if (!res.ok) {
+          consoleEl.className = 'console-well FAIL_INSTALL';
+          consoleEl.textContent = await res.text();
+        } else {
+          const d = await res.json();
+          consoleEl.className = 'console-well PASS';
+          consoleEl.textContent = `=== ${s.manifest_id} :: ${d.path} ===\n\n${d.content}`;
+        }
+      });
+    });
+
+    // Interactive in-sandbox command execution
+    const input = div.querySelector('.shell-input');
+    const runCmd = async () => {
+      const cmd = input.value.trim();
+      if (!cmd) return;
+      consoleEl.className = 'console-well';
+      consoleEl.textContent = `$ ${cmd}\n[executing inside isolated sandbox...]`;
+      const res = await fetch('/api/try/exec', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: s.session_id, command: cmd })
+      });
+      if (!res.ok) {
+        consoleEl.className = 'console-well FAIL_INSTALL';
+        consoleEl.textContent = await res.text();
+      } else {
+        const d = await res.json();
+        consoleEl.className = 'console-well ' + (d.exit_code === 0 ? 'PASS' : 'FAIL_SMOKE_PROBE');
+        consoleEl.textContent =
+          `$ ${d.command}   (exit ${d.exit_code})\n` +
+          `[egress: ${(d.observed_egress_domains || []).join(', ') || 'none'} | violations: ${(d.egress_violations || []).length}]\n\n` +
+          `${d.stdout}${d.stderr ? '\n[stderr]\n' + d.stderr : ''}`;
+      }
+    };
+    div.querySelector('.exec-btn').addEventListener('click', runCmd);
+    input.addEventListener('keydown', e => { if (e.key === 'Enter') runCmd(); });
+
+    // Launch native desktop terminal emulator on host
+    div.querySelector('.term-btn').addEventListener('click', async () => {
+      const res = await fetch('/api/try/open-terminal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: s.session_id })
+      });
+      if (!res.ok) {
+        consoleEl.className = 'console-well FAIL_PREFLIGHT';
+        consoleEl.textContent = await res.text();
+      } else {
+        const d = await res.json();
+        consoleEl.className = 'console-well PASS';
+        consoleEl.textContent = `[DESKTOP TERMINAL] ${d.message}`;
+      }
+    });
+
+    // Copy isolated shell command
     const copyBtn = div.querySelector('.copy-cmd-btn');
     copyBtn.addEventListener('click', async () => {
       try {
@@ -688,6 +857,8 @@ async function refreshSessions() {
         setTimeout(() => { copyBtn.textContent = 'COPY SHELL CMD'; }, 1500);
       } catch (e) {}
     });
+
+    // Destroy session cleanly
     div.querySelector('.destroy-btn').addEventListener('click', async () => {
       const res = await fetch('/api/try/stop', {
         method: 'POST',
@@ -703,6 +874,7 @@ async function refreshSessions() {
         `VIOLATIONS      : ${(rep.egress_violations || []).join(', ') || 'none'}`;
       await refreshSessions();
     });
+
     sessionsListEl.appendChild(div);
   }
 }
