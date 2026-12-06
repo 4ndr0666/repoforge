@@ -553,6 +553,10 @@ impl LiveTrySession {
         Err("No supported desktop terminal found on PATH; use the built-in web shell or Copy Shell Cmd.".to_string())
     }
 
+    pub fn telemetry(&self) -> repoforge_core::proxy::ProxyTelemetry {
+        self.proxy.snapshot()
+    }
+
     pub fn destroy(self) -> DestroyReport {
         let snap = self.proxy.snapshot();
         self.proxy.shutdown();

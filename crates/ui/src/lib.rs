@@ -8,6 +8,7 @@ use axum::http::StatusCode;
 use axum::response::Html;
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use repoforge_adapters::brief::{generate_repo_brief, RepoBrief};
 use repoforge_adapters::execute_manifest;
 use repoforge_adapters::recipes::{
     DestroyReport, DirListing, ExecOutput, LiveTrySession, TrySessionInfo,
@@ -92,6 +93,25 @@ pub struct TerminalLaunchResponse {
     pub message: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct SessionIdRequest {
+    pub session_id: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TelemetryResponse {
+    pub session_id: String,
+    pub manifest_id: String,
+    pub budget_cap_usd: f64,
+    pub declared_egress_domains: Vec<String>,
+    pub observed_domains: Vec<String>,
+    pub egress_violations: Vec<String>,
+    pub measured_spend_usd: f64,
+    pub budget_exceeded: bool,
+    pub requests_allowed: usize,
+    pub requests_blocked: usize,
+}
+
 pub fn load_manifests_from_dir(dir: &Path) -> Vec<LoadedManifest> {
     let mut loaded = Vec::new();
     let Ok(entries) = fs::read_dir(dir) else {
@@ -163,6 +183,8 @@ pub fn build_router(state: UiState) -> Router {
         .route("/api/try/install", post(post_try_install))
         .route("/api/try/exec", post(post_try_exec))
         .route("/api/try/file", post(post_try_file))
+        .route("/api/try/telemetry", post(post_try_telemetry))
+        .route("/api/try/brief", post(post_try_brief))
         .route("/api/try/open-terminal", post(post_try_open_terminal))
         .route("/api/try/stop", post(post_try_stop))
         .route("/api/gc", post(post_gc))
@@ -361,6 +383,69 @@ async fn post_try_file(
         path: req.path,
         content,
     }))
+}
+
+async fn post_try_telemetry(
+    State(state): State<UiState>,
+    Json(req): Json<SessionIdRequest>,
+) -> Result<Json<TelemetryResponse>, (StatusCode, String)> {
+    let sessions = state.sessions.lock().await;
+    let session = sessions.get(&req.session_id).ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            format!("unknown session {}", req.session_id),
+        )
+    })?;
+    let snap = session.telemetry();
+    let declared = state
+        .manifests
+        .iter()
+        .find(|m| m.manifest.id == session.info.manifest_id)
+        .map(|m| m.manifest.declared_egress_domains.clone())
+        .unwrap_or_default();
+    Ok(Json(TelemetryResponse {
+        session_id: session.info.session_id.clone(),
+        manifest_id: session.info.manifest_id.clone(),
+        budget_cap_usd: session.info.budget_cap_usd,
+        declared_egress_domains: declared,
+        observed_domains: snap.observed_domains.into_iter().collect(),
+        egress_violations: snap.egress_violations,
+        measured_spend_usd: snap.measured_spend_usd,
+        budget_exceeded: snap.budget_exceeded,
+        requests_allowed: snap.requests_allowed,
+        requests_blocked: snap.requests_blocked,
+    }))
+}
+
+async fn post_try_brief(
+    State(state): State<UiState>,
+    Json(req): Json<SessionIdRequest>,
+) -> Result<Json<RepoBrief>, (StatusCode, String)> {
+    let (manifest_id, work_dir) = {
+        let sessions = state.sessions.lock().await;
+        let session = sessions.get(&req.session_id).ok_or_else(|| {
+            (
+                StatusCode::NOT_FOUND,
+                format!("unknown session {}", req.session_id),
+            )
+        })?;
+        (
+            session.info.manifest_id.clone(),
+            session.info.work_dir.clone(),
+        )
+    };
+    let loaded = state
+        .manifests
+        .iter()
+        .find(|m| m.manifest.id == manifest_id)
+        .ok_or_else(|| {
+            (
+                StatusCode::NOT_FOUND,
+                format!("unknown manifest {manifest_id}"),
+            )
+        })?;
+    let brief = generate_repo_brief(&loaded.manifest, &work_dir).await;
+    Ok(Json(brief))
 }
 
 async fn post_try_open_terminal(
@@ -796,6 +881,70 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
     --frame: #008288;
     --plate: #08151c;
     color: var(--metal-100);
+  }
+
+  .repo-desc {
+    font-family: var(--font-data);
+    font-size: 11px;
+    line-height: 1.38;
+    color: var(--text-secondary);
+    margin: 0 0 7px;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .repo-slot.active .repo-desc {
+    color: var(--text-primary);
+  }
+
+  .repo-link {
+    color: var(--emitter);
+    text-decoration: none;
+  }
+
+  .repo-link:hover {
+    text-decoration: underline;
+  }
+
+  .wb-telemetry {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 6px 11px;
+    margin-bottom: 10px;
+    font-family: var(--font-data);
+    font-size: 10.5px;
+    letter-spacing: 0.06em;
+    color: var(--text-secondary);
+    --c: 4px;
+    --bw: 1px;
+    --frame: linear-gradient(90deg, #273740 0%, #3d525d 50%, #273740 100%);
+    --plate: linear-gradient(180deg, #091015 0%, #060a0e 100%);
+  }
+
+  .wb-telemetry .tel-val {
+    color: var(--metal-100);
+    font-weight: 600;
+  }
+
+  .wb-telemetry .tel-ok {
+    color: var(--success);
+    font-weight: 600;
+  }
+
+  .wb-telemetry .tel-err {
+    color: #ff4b78;
+    font-weight: 700;
+  }
+
+  .btn-ghost.recipe-ready {
+    border-color: var(--emitter);
+    color: var(--emitter);
+    background: rgba(21, 255, 255, 0.10);
   }
 
   .repo-price {
@@ -1368,6 +1517,12 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
                 </div>
                 <button id="back-preflight-btn" class="btn-ghost" type="button">← PRE-FLIGHT</button>
               </div>
+              <div id="wb-telemetry" class="wb-telemetry chamfer-box">
+                <span>EGRESS: <span id="tel-egress" class="tel-val">none</span></span>
+                <span>REQ: <span id="tel-req" class="tel-val">0 ok / 0 blk</span></span>
+                <span>VIOLATIONS: <span id="tel-viol" class="tel-ok">0</span></span>
+                <span>SPEND: <span id="tel-spend" class="tel-val">$0.00 / $0.00</span></span>
+              </div>
               <div id="wb-terminal" class="wb-terminal chamfer-box"></div>
               <div class="fm-drawer chamfer-box">
                 <div class="fm-bar">
@@ -1378,6 +1533,7 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
                     <span id="fm-cwd" class="fm-cwd">/</span>
                   </div>
                   <div class="fm-right">
+                    <button id="fm-brief-btn" class="btn-ghost" type="button" title="Inspect README & package metadata to extract repo brief">BRIEF</button>
                     <button id="fm-install-btn" class="btn-ghost" type="button" disabled>INSTALL DEPS</button>
                     <button id="fm-up-btn" class="btn-ghost" type="button" disabled>↑ UP</button>
                     <button id="fm-refresh-btn" class="btn-ghost" type="button" aria-label="Refresh file manager">↻</button>
@@ -1471,7 +1627,12 @@ const wbDestroyBtn = document.getElementById('wb-destroy-btn');
 
 const fmCwdEl = document.getElementById('fm-cwd');
 const fmTbodyEl = document.getElementById('fm-tbody');
+const fmBriefBtn = document.getElementById('fm-brief-btn');
 const fmInstallBtn = document.getElementById('fm-install-btn');
+const telEgressEl = document.getElementById('tel-egress');
+const telReqEl = document.getElementById('tel-req');
+const telViolEl = document.getElementById('tel-viol');
+const telSpendEl = document.getElementById('tel-spend');
 const fmUpBtn = document.getElementById('fm-up-btn');
 const fmRefreshBtn = document.getElementById('fm-refresh-btn');
 const fmSortNameBtn = document.getElementById('fm-sort-name');
@@ -1538,14 +1699,73 @@ async function loadFileManager(relPath) {
   fmUpBtn.disabled = FM_PARENT === null || FM_PARENT === undefined;
   if (data.detected_recipe) {
     fmInstallBtn.disabled = false;
+    fmInstallBtn.classList.add('recipe-ready');
     fmInstallBtn.textContent = 'INSTALL DEPS';
     fmInstallBtn.title = data.detected_recipe;
   } else {
     fmInstallBtn.disabled = true;
+    fmInstallBtn.classList.remove('recipe-ready');
     fmInstallBtn.textContent = 'NO RECIPE';
     fmInstallBtn.title = 'No package.json, pyproject.toml, requirements.txt, Cargo.toml, or Dockerfile detected';
   }
   renderFileTable();
+}
+
+async function refreshTelemetry() {
+  if (!ACTIVE_SESSION) return;
+  try {
+    const res = await fetch('/api/try/telemetry', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: ACTIVE_SESSION.session_id })
+    });
+    if (!res.ok) return;
+    const t = await res.json();
+    const doms = t.observed_domains && t.observed_domains.length
+      ? t.observed_domains.join(', ')
+      : (t.declared_egress_domains && t.declared_egress_domains.length ? t.declared_egress_domains.join(', ') + ' (declared)' : 'none');
+    telEgressEl.textContent = doms;
+    telReqEl.textContent = `${t.requests_allowed} ok / ${t.requests_blocked} blk`;
+    const vCount = (t.egress_violations || []).length;
+    telViolEl.textContent = String(vCount);
+    telViolEl.className = vCount > 0 ? 'tel-err' : 'tel-ok';
+    telSpendEl.textContent = `$${Number(t.measured_spend_usd || 0).toFixed(2)} / $${Number(t.budget_cap_usd || 0).toFixed(2)}`;
+    telSpendEl.className = t.budget_exceeded ? 'tel-err' : 'tel-val';
+  } catch (_) {}
+}
+
+async function runRepoBrief() {
+  if (!ACTIVE_SESSION) return;
+  fmBriefBtn.disabled = true;
+  fmBriefBtn.textContent = 'SCANNING...';
+  try {
+    const res = await fetch('/api/try/brief', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: ACTIVE_SESSION.session_id })
+    });
+    if (!res.ok) {
+      setTerminalOutput('[BRIEF ERROR]\n' + await res.text());
+      return;
+    }
+    const b = await res.json();
+    const lines = [
+      `[REPO BRIEF] ${b.manifest_id}${b.ai_assisted ? ' (AI-ASSISTED: ' + (b.ai_provider || 'llm') + ')' : ' (DETERMINISTIC LOCAL)'}`,
+      `SUMMARY   : ${b.summary}`,
+      `STACK     : ${(b.detected_stack || []).join(', ') || 'unknown'}`,
+      `SOURCES   : ${(b.source_files || []).join(', ') || 'manifest metadata'}`,
+      `COMMANDS  : ${(b.suggested_commands || []).join('  |  ')}`,
+      `REPO URL  : ${b.repo_url}`
+    ];
+    setTerminalOutput(lines.join('\n'));
+    if (b.suggested_commands && b.suggested_commands.length && b.suggested_commands[0] !== 'ls -la') {
+      wbInputEl.value = b.suggested_commands[0];
+    }
+    await refreshTelemetry();
+  } finally {
+    fmBriefBtn.disabled = false;
+    fmBriefBtn.textContent = 'BRIEF';
+  }
 }
 
 async function showWorkbenchMode(session, initialBanner) {
@@ -1559,6 +1779,7 @@ async function showWorkbenchMode(session, initialBanner) {
     setTerminalOutput(initialBanner);
   }
   await loadFileManager('');
+  await refreshTelemetry();
   wbInputEl.focus();
 }
 
@@ -1582,6 +1803,7 @@ function renderGrid() {
     slot.setAttribute('aria-selected', isActive ? 'true' : 'false');
     slot.innerHTML = `
       <div class="repo-id">${m.manifest_id}</div>
+      ${m.notes ? `<div class="repo-desc">${m.notes}</div>` : ''}
       <div class="capsule-row">
         <span class="capsule chamfer-box">${m.adapter}</span>
         <span class="capsule chamfer-box">${m.supported_oses.join('/')}</span>
@@ -1603,6 +1825,8 @@ function selectManifest(id) {
   activeIndEl.textContent = id;
   inspTitleEl.textContent = m.manifest_id;
   kvBodyEl.innerHTML = `
+    <tr><td>Summary</td><td>${m.notes || 'No summary in manifest'}</td></tr>
+    <tr><td>Repository</td><td><a class="repo-link" href="${m.repo_url}" target="_blank" rel="noopener noreferrer">${m.repo_url}</a></td></tr>
     <tr><td>Adapter</td><td>${m.adapter}</td></tr>
     <tr><td>Commit SHA</td><td>${m.commit_sha}</td></tr>
     <tr><td>OS Matrix</td><td>${m.supported_oses.join(', ')}</td></tr>
@@ -1776,7 +2000,8 @@ fmInstallBtn.addEventListener('click', async () => {
 fmUpBtn.addEventListener('click', () => {
   if (FM_PARENT !== null && FM_PARENT !== undefined) loadFileManager(FM_PARENT);
 });
-fmRefreshBtn.addEventListener('click', () => loadFileManager(FM_CWD));
+fmBriefBtn.addEventListener('click', runRepoBrief);
+fmRefreshBtn.addEventListener('click', async () => { await loadFileManager(FM_CWD); await refreshTelemetry(); });
 fmSortNameBtn.addEventListener('click', () => {
   FM_SORT = 'name';
   fmSortNameBtn.classList.add('active-sort');

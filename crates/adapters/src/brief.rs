@@ -1,0 +1,395 @@
+use repoforge_core::manifest::RepoManifest;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
+
+const MAX_BRIEF_READ_BYTES: usize = 65_536;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RepoBrief {
+    pub manifest_id: String,
+    pub repo_url: String,
+    pub summary: String,
+    pub detected_stack: Vec<String>,
+    pub suggested_commands: Vec<String>,
+    pub source_files: Vec<String>,
+    pub ai_assisted: bool,
+    pub ai_provider: Option<String>,
+}
+
+fn read_capped_utf8(path: &Path) -> Option<String> {
+    let raw = fs::read(path).ok()?;
+    let slice = if raw.len() > MAX_BRIEF_READ_BYTES {
+        &raw[..MAX_BRIEF_READ_BYTES]
+    } else {
+        &raw[..]
+    };
+    Some(String::from_utf8_lossy(slice).into_owned())
+}
+
+fn extract_readme_lead(text: &str) -> Option<String> {
+    let mut para_lines: Vec<String> = Vec::new();
+    let mut in_code_fence = false;
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.starts_with("```") {
+            in_code_fence = !in_code_fence;
+            continue;
+        }
+        if in_code_fence {
+            continue;
+        }
+        if line.is_empty() {
+            if !para_lines.is_empty() {
+                break;
+            }
+            continue;
+        }
+        // Skip headings, HTML tags, markdown badges, horizontal rules, and image links
+        if line.starts_with('#')
+            || line.starts_with('<')
+            || line.starts_with("![")
+            || line.starts_with("[![")
+            || line.starts_with("---")
+            || line.starts_with("===")
+            || line.starts_with('|')
+        {
+            continue;
+        }
+        let cleaned = strip_inline_md(line);
+        if cleaned.len() >= 18 {
+            para_lines.push(cleaned);
+            if para_lines.join(" ").len() >= 180 {
+                break;
+            }
+        }
+    }
+    if para_lines.is_empty() {
+        None
+    } else {
+        let joined = para_lines.join(" ");
+        Some(truncate_chars(&joined, 220))
+    }
+}
+
+fn strip_inline_md(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let chars: Vec<char> = input.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '[' {
+            // [label](url) -> label
+            if let Some(close_br) = chars[i + 1..].iter().position(|&c| c == ']') {
+                let close_idx = i + 1 + close_br;
+                if close_idx + 1 < chars.len() && chars[close_idx + 1] == '(' {
+                    if let Some(close_par) = chars[close_idx + 2..].iter().position(|&c| c == ')') {
+                        let label: String = chars[i + 1..close_idx].iter().collect();
+                        out.push_str(&label);
+                        i = close_idx + 2 + close_par + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        if chars[i] != '*' && chars[i] != '`' {
+            out.push(chars[i]);
+        }
+        i += 1;
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let mut end_byte = s.len();
+    for (count, (idx, _)) in s.char_indices().enumerate() {
+        if count == max_chars {
+            end_byte = idx;
+            break;
+        }
+    }
+    if end_byte < s.len() {
+        format!("{}...", s[..end_byte].trim_end())
+    } else {
+        s.to_string()
+    }
+}
+
+fn parse_simple_toml_description(raw: &str) -> Option<String> {
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("description") {
+            let rest = rest.trim();
+            if let Some(val) = rest.strip_prefix('=') {
+                let val = val.trim().trim_matches('"').trim_matches('\'').trim();
+                if !val.is_empty() {
+                    return Some(truncate_chars(val, 220));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Deterministically inspects the cloned repository directory (`work_dir`) and
+/// manifest metadata to produce a grounded `RepoBrief` with zero external calls.
+pub fn extract_local_brief(manifest: &RepoManifest, work_dir: &Path) -> RepoBrief {
+    let mut detected_stack: Vec<String> = Vec::new();
+    let mut suggested_commands: Vec<String> = Vec::new();
+    let mut source_files: Vec<String> = Vec::new();
+    let mut pkg_desc: Option<String> = None;
+    let mut readme_desc: Option<String> = None;
+
+    // 1. Node / TypeScript (`package.json`)
+    let pkg_json = work_dir.join("package.json");
+    if pkg_json.is_file() {
+        source_files.push("package.json".to_string());
+        detected_stack.push("Node.js".to_string());
+        if let Some(raw) = read_capped_utf8(&pkg_json) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(d) = v.get("description").and_then(|x| x.as_str()) {
+                    let d = d.trim();
+                    if !d.is_empty() {
+                        pkg_desc = Some(truncate_chars(d, 220));
+                    }
+                }
+                if let Some(scripts) = v.get("scripts").and_then(|x| x.as_object()) {
+                    for key in ["test", "build", "start", "dev", "lint"] {
+                        if scripts.contains_key(key) {
+                            suggested_commands.push(format!("npm run {}", key));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Python (`pyproject.toml` / `requirements.txt`)
+    let pyproject = work_dir.join("pyproject.toml");
+    if pyproject.is_file() {
+        source_files.push("pyproject.toml".to_string());
+        detected_stack.push("Python (uv/pyproject)".to_string());
+        if let Some(raw) = read_capped_utf8(&pyproject) {
+            if pkg_desc.is_none() {
+                pkg_desc = parse_simple_toml_description(&raw);
+            }
+            if raw.contains("pytest") {
+                suggested_commands.push("pytest".to_string());
+            }
+        }
+    } else if work_dir.join("requirements.txt").is_file() {
+        source_files.push("requirements.txt".to_string());
+        detected_stack.push("Python (requirements.txt)".to_string());
+    }
+
+    // 3. Rust (`Cargo.toml`)
+    let cargo_toml = work_dir.join("Cargo.toml");
+    if cargo_toml.is_file() {
+        source_files.push("Cargo.toml".to_string());
+        detected_stack.push("Rust (Cargo)".to_string());
+        if let Some(raw) = read_capped_utf8(&cargo_toml) {
+            if pkg_desc.is_none() {
+                pkg_desc = parse_simple_toml_description(&raw);
+            }
+        }
+        suggested_commands.push("cargo test".to_string());
+    }
+
+    // 4. Container (`Dockerfile` / `compose.yaml`)
+    if work_dir.join("Dockerfile").is_file() {
+        source_files.push("Dockerfile".to_string());
+        detected_stack.push("OCI Container (Dockerfile)".to_string());
+    }
+
+    // 5. README lead paragraph
+    for readme_name in ["README.md", "readme.md", "README.MD", "README"] {
+        let rpath = work_dir.join(readme_name);
+        if rpath.is_file() {
+            source_files.push(readme_name.to_string());
+            if let Some(raw) = read_capped_utf8(&rpath) {
+                readme_desc = extract_readme_lead(&raw);
+            }
+            break;
+        }
+    }
+
+    if detected_stack.is_empty() {
+        detected_stack.push(format!("adapter:{:?}", manifest.adapter));
+    }
+    if suggested_commands.is_empty() {
+        suggested_commands.push("ls -la".to_string());
+    }
+
+    let summary = pkg_desc
+        .or(readme_desc)
+        .or_else(|| {
+            manifest
+                .notes
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| format!("{} ({:?})", manifest.name, manifest.adapter));
+
+    RepoBrief {
+        manifest_id: manifest.id.clone(),
+        repo_url: manifest.repo_url.clone(),
+        summary,
+        detected_stack,
+        suggested_commands,
+        source_files,
+        ai_assisted: false,
+        ai_provider: None,
+    }
+}
+
+/// Runs deterministic local extraction first, and if `REPOFORGE_LLM_URL` is
+/// explicitly configured in the host environment (e.g. local Ollama or an
+/// OpenAI-compatible `/v1/chat/completions` endpoint), asks it to refine the
+/// brief with a hard 12-second timeout. Always fails safely back to the
+/// deterministic local brief when unconfigured or unreachable.
+pub async fn generate_repo_brief(manifest: &RepoManifest, work_dir: &Path) -> RepoBrief {
+    let mut brief = extract_local_brief(manifest, work_dir);
+    let Ok(llm_url) = std::env::var("REPOFORGE_LLM_URL") else {
+        return brief;
+    };
+    let llm_url = llm_url.trim().to_string();
+    if llm_url.is_empty() {
+        return brief;
+    }
+
+    let model = std::env::var("REPOFORGE_LLM_MODEL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "llama3.2".to_string());
+    let api_key = std::env::var("REPOFORGE_LLM_API_KEY").ok();
+
+    let context_payload = serde_json::json!({
+        "model": model,
+        "temperature": 0.1,
+        "max_tokens": 120,
+        "messages": [
+            {
+                "role": "system",
+                "content": "Summarize the repository in one concise, factual sentence (<= 200 chars) grounded strictly in the provided metadata. Do not invent capabilities."
+            },
+            {
+                "role": "user",
+                "content": serde_json::to_string(&brief).unwrap_or_default()
+            }
+        ]
+    });
+
+    let mut cmd = tokio::process::Command::new("curl");
+    cmd.arg("-sS")
+        .arg("--max-time")
+        .arg("12")
+        .arg("-H")
+        .arg("Content-Type: application/json")
+        .arg("-X")
+        .arg("POST")
+        .arg(&llm_url)
+        .arg("-d")
+        .arg(context_payload.to_string());
+    if let Some(key) = api_key.as_deref().filter(|k| !k.trim().is_empty()) {
+        cmd.arg("-H").arg(format!("Authorization: Bearer {}", key));
+    }
+
+    let output = tokio::time::timeout(Duration::from_secs(13), cmd.output()).await;
+    if let Ok(Ok(out)) = output {
+        if out.status.success() {
+            if let Ok(resp) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
+                if let Some(content) = resp
+                    .pointer("/choices/0/message/content")
+                    .and_then(|v| v.as_str())
+                {
+                    let cleaned = content.trim().replace('\n', " ");
+                    if cleaned.len() >= 12 {
+                        brief.summary = truncate_chars(&cleaned, 220);
+                        brief.ai_assisted = true;
+                        brief.ai_provider = Some(model);
+                    }
+                }
+            }
+        }
+    }
+
+    brief
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use repoforge_core::manifest::RepoManifest;
+    use repoforge_core::verdict::{AdapterKind, HostOs};
+
+    fn sample_manifest(notes: Option<&str>) -> RepoManifest {
+        RepoManifest {
+            schema_version: "1.0".into(),
+            id: "demo/repo".into(),
+            name: "demo".into(),
+            category: "test".into(),
+            subcategory: "node".into(),
+            episode: "2026-07-10".into(),
+            repo_url: "https://github.com/demo/repo".into(),
+            commit_sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            adapter: AdapterKind::NodeEphemeral,
+            os_matrix: vec![HostOs::Linux],
+            required_env_keys: vec![],
+            declared_egress_domains: vec!["github.com".into()],
+            budget_cap_usd: 0.10,
+            preflight_binaries: vec!["git".into()],
+            provision_cmd: None,
+            smoke_probe_cmd: None,
+            notes: notes.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn extract_local_brief_reads_package_json_and_scripts() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(
+            tmp.path().join("package.json"),
+            r#"{"name":"demo","description":"Fast local LLM proxy router","scripts":{"dev":"vite","test":"vitest"}}"#,
+        )
+        .unwrap();
+        let brief = extract_local_brief(&sample_manifest(Some("fallback note")), tmp.path());
+        assert_eq!(brief.summary, "Fast local LLM proxy router");
+        assert!(brief.detected_stack.iter().any(|s| s.contains("Node.js")));
+        assert!(brief
+            .suggested_commands
+            .contains(&"npm run test".to_string()));
+        assert!(brief
+            .suggested_commands
+            .contains(&"npm run dev".to_string()));
+        assert!(!brief.ai_assisted);
+    }
+
+    #[test]
+    fn extract_local_brief_reads_readme_when_no_package_manifest() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(
+            tmp.path().join("README.md"),
+            "# Archive\n\n[![CI](https://example.com/badge.svg)](https://example.com)\n\nCurated reference archive of **system prompts** for [evaluation](https://example.com).\n",
+        )
+        .unwrap();
+        let brief = extract_local_brief(&sample_manifest(None), tmp.path());
+        assert_eq!(
+            brief.summary,
+            "Curated reference archive of system prompts for evaluation."
+        );
+        assert!(brief.source_files.contains(&"README.md".to_string()));
+    }
+
+    #[test]
+    fn extract_local_brief_falls_back_to_manifest_notes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let brief = extract_local_brief(
+            &sample_manifest(Some("Manifest fallback description")),
+            tmp.path(),
+        );
+        assert_eq!(brief.summary, "Manifest fallback description");
+        assert_eq!(brief.suggested_commands, vec!["ls -la".to_string()]);
+    }
+}

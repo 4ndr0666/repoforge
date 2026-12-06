@@ -59,6 +59,8 @@ fn default_budget_cap() -> f64 {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PreflightDisclosure {
     pub manifest_id: String,
+    pub repo_url: String,
+    pub notes: Option<String>,
     pub commit_sha: String,
     pub manifest_sha256: String,
     pub adapter: AdapterKind,
@@ -124,6 +126,8 @@ impl RepoManifest {
     pub fn preflight_disclosure(&self, raw_bytes: &[u8]) -> PreflightDisclosure {
         PreflightDisclosure {
             manifest_id: self.id.clone(),
+            repo_url: self.repo_url.clone(),
+            notes: self.notes.clone(),
             commit_sha: self.commit_sha.clone(),
             manifest_sha256: sha256_hex(raw_bytes),
             adapter: self.adapter,

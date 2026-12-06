@@ -1,6 +1,7 @@
 //! repoforge-adapters: pluggable runtime adapters with strict
 //! preflight -> provision -> smoke_probe -> teardown lifecycle + interactive TrySession recipes.
 
+pub mod brief;
 pub mod recipes;
 
 use chrono::Utc;

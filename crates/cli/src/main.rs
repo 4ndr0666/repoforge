@@ -1,6 +1,7 @@
 //! repoforge CLI entry point.
 
 use clap::{Parser, Subcommand};
+use repoforge_adapters::brief::generate_repo_brief;
 use repoforge_adapters::execute_manifest;
 use repoforge_adapters::recipes::LiveTrySession;
 use repoforge_core::manifest::RepoManifest;
@@ -33,6 +34,13 @@ pub enum Commands {
     Preflight {
         #[arg(long)]
         manifest: PathBuf,
+    },
+    /// Extract a grounded deterministic (or optional AI-assisted) repository brief.
+    Brief {
+        #[arg(long)]
+        manifest: PathBuf,
+        #[arg(long)]
+        dir: Option<PathBuf>,
     },
     /// Execute automated verification and emit a 5-dimension JSON scorecard.
     Verify {
@@ -83,6 +91,14 @@ pub async fn run_cli(cli: Cli) -> Result<String, String> {
             let parsed = RepoManifest::parse_and_validate(&text).map_err(|e| e.to_string())?;
             let disclosure = parsed.preflight_disclosure(&raw);
             serde_json::to_string_pretty(&disclosure).map_err(|e| e.to_string())
+        }
+        Commands::Brief { manifest, dir } => {
+            let raw = fs::read(&manifest).map_err(|e| format!("read manifest: {e}"))?;
+            let text = String::from_utf8(raw).map_err(|e| format!("utf8: {e}"))?;
+            let parsed = RepoManifest::parse_and_validate(&text).map_err(|e| e.to_string())?;
+            let target_dir = dir.unwrap_or_else(|| PathBuf::from("."));
+            let brief = generate_repo_brief(&parsed, &target_dir).await;
+            serde_json::to_string_pretty(&brief).map_err(|e| e.to_string())
         }
         Commands::Verify {
             manifest,
