@@ -187,7 +187,8 @@ impl LiveTrySession {
                 repo_git, manifest.commit_sha
             );
             let out = sandbox
-                .run_command("sh", &["-c".to_string(), fetch_cmd], &extra_env)
+                .run_command_async("sh", &["-c".to_string(), fetch_cmd], &extra_env)
+                .await
                 .map_err(|e| format!("reference checkout error: {e}"))?;
             if !out.status.success() {
                 proxy.shutdown();
@@ -201,7 +202,8 @@ impl LiveTrySession {
         } else if let Some(cmd) = &manifest.provision_cmd {
             if let Some((prog, args)) = cmd.split_first() {
                 let out = sandbox
-                    .run_command(prog, args, &extra_env)
+                    .run_command_async(prog, args, &extra_env)
+                    .await
                     .map_err(|e| format!("provision spawn error: {e}"))?;
                 if !out.status.success() {
                     proxy.shutdown();
@@ -251,7 +253,7 @@ impl LiveTrySession {
     }
 
     /// Execute an arbitrary shell command strictly inside this isolated sandbox + proxy.
-    pub fn exec_command(&mut self, command: &str) -> Result<ExecOutput, String> {
+    pub async fn exec_command(&mut self, command: &str) -> Result<ExecOutput, String> {
         let out = self
             .sandbox
             .run_command(

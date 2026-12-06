@@ -34,7 +34,7 @@ pub struct UiState {
     pub state_dir: PathBuf,
     pub ack_file: PathBuf,
     pub acks: Arc<Mutex<BTreeSet<String>>>,
-    pub sessions: Arc<Mutex<BTreeMap<String, LiveTrySession>>>,
+    pub sessions: Arc<tokio::sync::Mutex<BTreeMap<String, LiveTrySession>>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -120,7 +120,7 @@ impl UiState {
             state_dir,
             ack_file,
             acks: Arc::new(Mutex::new(existing)),
-            sessions: Arc::new(Mutex::new(BTreeMap::new())),
+            sessions: Arc::new(tokio::sync::Mutex::new(BTreeMap::new())),
         }
     }
 
@@ -233,7 +233,7 @@ async fn post_verify(
 }
 
 async fn list_sessions(State(state): State<UiState>) -> Json<Vec<TrySessionInfo>> {
-    let guard = state.sessions.lock().expect("sessions lock");
+    let guard = state.sessions.lock().await;
     Json(guard.values().map(|s| s.info.clone()).collect())
 }
 
@@ -271,7 +271,7 @@ async fn post_try_start(
     state
         .sessions
         .lock()
-        .expect("sessions lock")
+        .await
         .insert(info.session_id.clone(), session);
     Ok(Json(info))
 }
@@ -280,7 +280,7 @@ async fn post_try_exec(
     State(state): State<UiState>,
     Json(req): Json<ExecRequest>,
 ) -> Result<Json<ExecOutput>, (StatusCode, String)> {
-    let mut guard = state.sessions.lock().expect("sessions lock");
+    let mut guard = state.sessions.lock().await;
     let Some(session) = guard.get_mut(&req.session_id) else {
         return Err((
             StatusCode::NOT_FOUND,
@@ -289,6 +289,7 @@ async fn post_try_exec(
     };
     session
         .exec_command(&req.command)
+        .await
         .map(Json)
         .map_err(|e| (StatusCode::BAD_REQUEST, e))
 }
@@ -297,7 +298,7 @@ async fn post_try_file(
     State(state): State<UiState>,
     Json(req): Json<ReadFileRequest>,
 ) -> Result<Json<ReadFileResponse>, (StatusCode, String)> {
-    let guard = state.sessions.lock().expect("sessions lock");
+    let guard = state.sessions.lock().await;
     let Some(session) = guard.get(&req.session_id) else {
         return Err((
             StatusCode::NOT_FOUND,
@@ -317,7 +318,7 @@ async fn post_try_open_terminal(
     State(state): State<UiState>,
     Json(req): Json<StopSessionRequest>,
 ) -> Result<Json<TerminalLaunchResponse>, (StatusCode, String)> {
-    let guard = state.sessions.lock().expect("sessions lock");
+    let guard = state.sessions.lock().await;
     let Some(session) = guard.get(&req.session_id) else {
         return Err((
             StatusCode::NOT_FOUND,
@@ -334,11 +335,7 @@ async fn post_try_stop(
     State(state): State<UiState>,
     Json(req): Json<StopSessionRequest>,
 ) -> Result<Json<DestroyReport>, (StatusCode, String)> {
-    let session = state
-        .sessions
-        .lock()
-        .expect("sessions lock")
-        .remove(&req.session_id);
+    let session = state.sessions.lock().await.remove(&req.session_id);
     let Some(live) = session else {
         return Err((
             StatusCode::NOT_FOUND,

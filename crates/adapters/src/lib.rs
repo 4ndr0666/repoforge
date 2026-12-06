@@ -201,7 +201,7 @@ pub async fn execute_manifest(
     } else {
         if let Some(cmd) = &manifest.provision_cmd {
             if let Some((prog, args)) = cmd.split_first() {
-                match sandbox.run_command(prog, args, &extra_env) {
+                match sandbox.run_command_async(prog, args, &extra_env).await {
                     Ok(out) if out.status.success() => {}
                     Ok(out) => {
                         verdict = Verdict::FailInstall;
@@ -222,7 +222,7 @@ pub async fn execute_manifest(
         if verdict == Verdict::Pass {
             if let Some(cmd) = &manifest.smoke_probe_cmd {
                 if let Some((prog, args)) = cmd.split_first() {
-                    match sandbox.run_command(prog, args, &extra_env) {
+                    match sandbox.run_command_async(prog, args, &extra_env).await {
                         Ok(out) if out.status.success() => {}
                         Ok(out) => {
                             verdict = Verdict::FailSmokeProbe;

@@ -199,6 +199,21 @@ impl SandboxRun {
         Ok(out)
     }
 
+    /// Async-safe command runner: offloads blocking wait_with_output() to Tokio's blocking pool
+    /// so local EgressBudgetProxy tasks are never starved on Axum/Tokio worker threads.
+    pub async fn run_command_async(
+        &mut self,
+        program: &str,
+        args: &[String],
+        extra_env: &BTreeMap<String, String>,
+    ) -> Result<Output, SandboxError> {
+        let child = self.spawn_tracked(program, args, extra_env)?;
+        tokio::task::spawn_blocking(move || child.wait_with_output())
+            .await
+            .map_err(|e| SandboxError::Io(std::io::Error::other(e.to_string())))?
+            .map_err(SandboxError::Io)
+    }
+
     /// Deterministic teardown: reap tracked processes, remove sandbox tree, verify clean diff.
     pub fn teardown(mut self) -> Result<bool, SandboxError> {
         self.teardown_inner()?;
