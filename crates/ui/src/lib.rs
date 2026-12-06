@@ -8,7 +8,9 @@ use axum::response::Html;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use repoforge_adapters::execute_manifest;
-use repoforge_adapters::recipes::{DestroyReport, ExecOutput, LiveTrySession, TrySessionInfo};
+use repoforge_adapters::recipes::{
+    DestroyReport, DirListing, ExecOutput, LiveTrySession, TrySessionInfo,
+};
 use repoforge_core::manifest::{PreflightDisclosure, RepoManifest};
 use repoforge_core::sandbox::{GcReport, SandboxRun};
 use repoforge_core::scorecard::Scorecard;
@@ -61,11 +63,20 @@ pub struct StopSessionRequest {
 pub struct ExecRequest {
     pub session_id: String,
     pub command: String,
+    #[serde(default)]
+    pub cwd: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ReadFileRequest {
     pub session_id: String,
+    pub path: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ListDirRequest {
+    pub session_id: String,
+    #[serde(default)]
     pub path: String,
 }
 
@@ -147,6 +158,8 @@ pub fn build_router(state: UiState) -> Router {
         .route("/api/verify", post(post_verify))
         .route("/api/sessions", get(list_sessions))
         .route("/api/try/start", post(post_try_start))
+        .route("/api/try/ls", post(post_try_ls))
+        .route("/api/try/install", post(post_try_install))
         .route("/api/try/exec", post(post_try_exec))
         .route("/api/try/file", post(post_try_file))
         .route("/api/try/open-terminal", post(post_try_open_terminal))
@@ -276,6 +289,41 @@ async fn post_try_start(
     Ok(Json(info))
 }
 
+async fn post_try_ls(
+    State(state): State<UiState>,
+    Json(req): Json<ListDirRequest>,
+) -> Result<Json<DirListing>, (StatusCode, String)> {
+    let guard = state.sessions.lock().await;
+    let Some(session) = guard.get(&req.session_id) else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            format!("session '{}' not found", req.session_id),
+        ));
+    };
+    session
+        .list_sandbox_dir(&req.path)
+        .map(Json)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))
+}
+
+async fn post_try_install(
+    State(state): State<UiState>,
+    Json(req): Json<StopSessionRequest>,
+) -> Result<Json<ExecOutput>, (StatusCode, String)> {
+    let mut guard = state.sessions.lock().await;
+    let Some(session) = guard.get_mut(&req.session_id) else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            format!("session '{}' not found", req.session_id),
+        ));
+    };
+    session
+        .install_deps()
+        .await
+        .map(Json)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))
+}
+
 async fn post_try_exec(
     State(state): State<UiState>,
     Json(req): Json<ExecRequest>,
@@ -288,7 +336,7 @@ async fn post_try_exec(
         ));
     };
     session
-        .exec_command(&req.command)
+        .exec_command_in(&req.command, req.cwd.as_deref())
         .await
         .map(Json)
         .map_err(|e| (StatusCode::BAD_REQUEST, e))
@@ -571,18 +619,40 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
     margin-bottom: 10px;
   }
-  .wb-files {
-    display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 10px;
-    max-height: 64px; overflow-y: auto;
+  .btn-ghost.active-sort { border-color: var(--accent-cyan); color: var(--accent-cyan); box-shadow: inset 0 0 8px rgba(21, 255, 255, 0.18); }
+  .btn-ghost:disabled { opacity: 0.35; cursor: not-allowed; }
+
+  .fm-drawer {
+    margin-top: 10px;
+    background: #05080c;
+    border: 1px solid rgba(21, 255, 255, 0.25);
+    box-shadow: inset 0 2px 10px rgba(0, 0, 0, 0.95);
+    padding: 10px 12px;
   }
-  .file-chip {
-    background: #081118; border: 1px solid #1d323d; color: #8fe8ee;
-    padding: 2px 7px; font-size: 10px; cursor: pointer; font-family: var(--font-mono);
+  .fm-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    margin-bottom: 8px; flex-wrap: wrap;
   }
-  .file-chip:hover { border-color: var(--accent-cyan); color: #ffffff; }
+  .fm-left, .fm-right { display: flex; align-items: center; gap: 6px; }
+  .fm-title {
+    font-size: 11px; letter-spacing: 0.16em; text-transform: uppercase; color: #a7b8c4; font-weight: 700;
+  }
+  .fm-cwd { font-size: 11px; color: var(--accent-cyan); }
+  .fm-scroll { max-height: 195px; overflow-y: auto; }
+  .fm-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+  .fm-table th {
+    text-align: left; font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase;
+    color: #53626e; padding: 4px 6px; border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    position: sticky; top: 0; background: #05080c;
+  }
+  .fm-table td { padding: 4px 6px; border-bottom: 1px solid rgba(255, 255, 255, 0.025); color: #7e8d9a; }
+  .fm-table tr.fm-row { cursor: pointer; }
+  .fm-table tr.fm-row:hover td { background: rgba(21, 255, 255, 0.06); color: #d9f8fa; }
+  .fm-dir { color: var(--accent-cyan) !important; font-weight: 600; }
+  .fm-file { color: #b7c4ce !important; }
 
   .wb-terminal {
-    flex: 1; min-height: 540px; max-height: 660px; overflow-y: auto;
+    flex: 1; min-height: 360px; max-height: 440px; overflow-y: auto;
     padding: 14px 16px; background: #030609;
     border: 1px solid rgba(21, 255, 255, 0.42);
     box-shadow: inset 0 3px 14px rgba(0, 0, 0, 0.96), inset 0 0 16px rgba(21, 255, 255, 0.07);
@@ -668,8 +738,35 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
               </div>
               <button id="back-preflight-btn" class="btn-ghost" type="button">← PRE-FLIGHT</button>
             </div>
-            <div id="wb-files" class="wb-files"></div>
             <div id="wb-terminal" class="wb-terminal"></div>
+            <div class="fm-drawer">
+              <div class="fm-bar">
+                <div class="fm-left">
+                  <button id="fm-sort-name" class="btn-ghost active-sort" type="button">NAME</button>
+                  <button id="fm-sort-size" class="btn-ghost" type="button">SIZE</button>
+                  <span class="fm-title">FILE MANAGER</span>
+                  <span id="fm-cwd" class="fm-cwd">/</span>
+                </div>
+                <div class="fm-right">
+                  <button id="fm-install-btn" class="btn-ghost" type="button" disabled>INSTALL DEPS</button>
+                  <button id="fm-up-btn" class="btn-ghost" type="button" disabled>↑ UP</button>
+                  <button id="fm-refresh-btn" class="btn-ghost" type="button">↻</button>
+                </div>
+              </div>
+              <div class="fm-scroll">
+                <table class="fm-table">
+                  <thead>
+                    <tr>
+                      <th>PERMISSIONS</th>
+                      <th>SIZE</th>
+                      <th>MODIFIED</th>
+                      <th>NAME ↑</th>
+                    </tr>
+                  </thead>
+                  <tbody id="fm-tbody"></tbody>
+                </table>
+              </div>
+            </div>
             <div class="wb-toolbar">
               <button id="wb-term-btn" class="btn-chamfer btn-try btn-sm" type="button">OPEN TERMINAL</button>
               <button id="wb-copy-btn" class="btn-chamfer btn-sm" type="button">COPY SHELL CMD</button>
@@ -689,6 +786,10 @@ let ACKS = new Set();
 let SESSIONS = [];
 let ACTIVE_ID = null;
 let ACTIVE_SESSION = null;
+let FM_CWD = '';
+let FM_PARENT = null;
+let FM_ENTRIES = [];
+let FM_SORT = 'name';
 
 const gridEl = document.getElementById('repo-grid');
 const countEl = document.getElementById('manifest-count');
@@ -709,7 +810,13 @@ const consoleEl = document.getElementById('console-well');
 const gcBtnEl = document.getElementById('gc-btn');
 
 const wbTargetTag = document.getElementById('wb-target-tag');
-const wbFilesEl = document.getElementById('wb-files');
+const fmCwdEl = document.getElementById('fm-cwd');
+const fmTbodyEl = document.getElementById('fm-tbody');
+const fmInstallBtn = document.getElementById('fm-install-btn');
+const fmUpBtn = document.getElementById('fm-up-btn');
+const fmRefreshBtn = document.getElementById('fm-refresh-btn');
+const fmSortNameBtn = document.getElementById('fm-sort-name');
+const fmSortSizeBtn = document.getElementById('fm-sort-size');
 const wbTermEl = document.getElementById('wb-terminal');
 const wbInputEl = document.getElementById('wb-input');
 const wbRunBtn = document.getElementById('wb-run-btn');
@@ -724,24 +831,77 @@ function showPreflightMode() {
   resumeWbBtn.classList.toggle('hidden', !existing);
 }
 
-function showWorkbenchMode(session, initialBanner) {
+function renderFileTable() {
+  const sorted = [...FM_ENTRIES].sort((a, b) => {
+    if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
+    if (FM_SORT === 'size') return b.size_bytes - a.size_bytes;
+    return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+  });
+  fmTbodyEl.innerHTML = '';
+  if (!sorted.length) {
+    fmTbodyEl.innerHTML = '<tr><td colspan="4" style="color:#414a54;">(empty directory)</td></tr>';
+    return;
+  }
+  for (const e of sorted) {
+    const tr = document.createElement('tr');
+    tr.className = 'fm-row';
+    tr.innerHTML = `
+      <td>${e.permissions}</td>
+      <td>${e.size_human}</td>
+      <td>${e.modified}</td>
+      <td class="${e.is_dir ? 'fm-dir' : 'fm-file'}">${e.name}</td>
+    `;
+    tr.addEventListener('click', () => {
+      if (e.is_dir) {
+        loadFileManager(e.rel_path);
+      } else {
+        readSandboxFile(e.rel_path);
+      }
+    });
+    fmTbodyEl.appendChild(tr);
+  }
+}
+
+async function loadFileManager(relPath) {
+  if (!ACTIVE_SESSION) return;
+  const res = await fetch('/api/try/ls', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session_id: ACTIVE_SESSION.session_id, path: relPath })
+  });
+  if (!res.ok) {
+    setTerminalOutput('[FILE MANAGER ERROR]\n' + await res.text());
+    return;
+  }
+  const data = await res.json();
+  FM_CWD = data.cwd_rel || '';
+  FM_PARENT = data.parent_rel;
+  FM_ENTRIES = data.entries || [];
+  fmCwdEl.textContent = '/' + FM_CWD;
+  fmUpBtn.disabled = FM_PARENT === null || FM_PARENT === undefined;
+  if (data.detected_recipe) {
+    fmInstallBtn.disabled = false;
+    fmInstallBtn.textContent = 'INSTALL DEPS';
+    fmInstallBtn.title = data.detected_recipe;
+  } else {
+    fmInstallBtn.disabled = true;
+    fmInstallBtn.textContent = 'NO RECIPE';
+    fmInstallBtn.title = 'No package.json, pyproject.toml, requirements.txt, Cargo.toml, or Dockerfile detected';
+  }
+  renderFileTable();
+}
+
+async function showWorkbenchMode(session, initialBanner) {
   ACTIVE_SESSION = session;
+  FM_CWD = '';
   preflightView.classList.add('hidden');
   workbenchView.classList.remove('hidden');
   inspEl.classList.add('energized');
   wbTargetTag.textContent = `${session.manifest_id} · proxy ${session.proxy_url}`;
-  wbFilesEl.innerHTML = '';
-  for (const f of (session.top_level_files || []).slice(0, 24)) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'file-chip';
-    btn.textContent = f;
-    btn.addEventListener('click', () => readSandboxFile(f));
-    wbFilesEl.appendChild(btn);
-  }
   if (initialBanner) {
     setTerminalOutput(initialBanner);
   }
+  await loadFileManager('');
   wbInputEl.focus();
 }
 
@@ -907,7 +1067,7 @@ async function runWorkbenchCmd() {
     const res = await fetch('/api/try/exec', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ session_id: ACTIVE_SESSION.session_id, command: cmd })
+      body: JSON.stringify({ session_id: ACTIVE_SESSION.session_id, command: cmd, cwd: FM_CWD })
     });
     if (!res.ok) {
       setTerminalOutput('[ERROR]\n' + await res.text());
@@ -918,6 +1078,7 @@ async function runWorkbenchCmd() {
         `[egress: ${(d.observed_egress_domains || []).join(', ') || 'none'} | violations: ${(d.egress_violations || []).length}]\n\n` +
         `${d.stdout}${d.stderr ? '\n[stderr]\n' + d.stderr : ''}`
       );
+      await loadFileManager(FM_CWD);
     }
   } finally {
     wbRunBtn.disabled = false;
@@ -925,6 +1086,49 @@ async function runWorkbenchCmd() {
 }
 
 wbRunBtn.addEventListener('click', runWorkbenchCmd);
+
+fmInstallBtn.addEventListener('click', async () => {
+  if (!ACTIVE_SESSION) return;
+  fmInstallBtn.disabled = true;
+  setTerminalOutput('[INSTALL DEPS] Running detected recipe inside isolated sandbox + proxy...');
+  try {
+    const res = await fetch('/api/try/install', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: ACTIVE_SESSION.session_id })
+    });
+    if (!res.ok) {
+      setTerminalOutput('[INSTALL DEPS]\n' + await res.text());
+    } else {
+      const d = await res.json();
+      setTerminalOutput(
+        `[INSTALL DEPS] $ ${d.command}   (exit ${d.exit_code})\n` +
+        `[egress: ${(d.observed_egress_domains || []).join(', ') || 'none'} | violations: ${(d.egress_violations || []).length}]\n\n` +
+        `${d.stdout}${d.stderr ? '\n[stderr]\n' + d.stderr : ''}`
+      );
+      await loadFileManager(FM_CWD);
+    }
+  } finally {
+    fmInstallBtn.disabled = false;
+  }
+});
+fmUpBtn.addEventListener('click', () => {
+  if (FM_PARENT !== null && FM_PARENT !== undefined) loadFileManager(FM_PARENT);
+});
+fmRefreshBtn.addEventListener('click', () => loadFileManager(FM_CWD));
+fmSortNameBtn.addEventListener('click', () => {
+  FM_SORT = 'name';
+  fmSortNameBtn.classList.add('active-sort');
+  fmSortSizeBtn.classList.remove('active-sort');
+  renderFileTable();
+});
+fmSortSizeBtn.addEventListener('click', () => {
+  FM_SORT = 'size';
+  fmSortSizeBtn.classList.add('active-sort');
+  fmSortNameBtn.classList.remove('active-sort');
+  renderFileTable();
+});
+
 wbInputEl.addEventListener('keydown', e => { if (e.key === 'Enter') runWorkbenchCmd(); });
 
 wbTermBtn.addEventListener('click', async () => {
