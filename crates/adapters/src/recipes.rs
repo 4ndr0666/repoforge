@@ -690,9 +690,11 @@ impl LiveTrySession {
             .paths
             .tmp_dir
             .join(format!("repoforge-terminal.{ext}"));
+        let pid_file = self.sandbox.paths.root.join("terminal_pids.txt");
         let mut body = String::new();
         body.push_str("#!/usr/bin/env bash\n");
         body.push_str("set +e\n");
+        body.push_str(&format!("echo $$ >> '{}'\n", pid_file.display()));
         body.push_str(&format!(
             "export HOME='{}' XDG_CONFIG_HOME='{}' XDG_DATA_HOME='{}' XDG_CACHE_HOME='{}' TMPDIR='{}'\n",
             self.sandbox.paths.home.display(),
@@ -713,6 +715,11 @@ impl LiveTrySession {
             self.info.proxy_url,
             self.sandbox.paths.work_dir.display(),
         ));
+        body.push_str("printf '\\033[1;32mHOW TO USE:\\033[0m\\n'\n");
+        body.push_str("printf '  1. If a server starts below, open its Local URL (e.g. http://localhost:5173) in your browser.\\n'\n");
+        body.push_str("printf '  2. A running server stays open in this window while you test -- this is normal.\\n'\n");
+        body.push_str("printf '  3. When finished: press Ctrl+C here OR click DESTROY SESSION in RepoForge UI\\n'\n");
+        body.push_str("printf '     (DESTROY SESSION automatically stops this server, closes this window, and wipes the sandbox).\\n\\n'\n");
         if let Some(cmd) = initial_cmd.map(str::trim).filter(|c| !c.is_empty()) {
             let safe_cmd = cmd.replace('\'', "'\"'\"'");
             body.push_str(&format!(
@@ -720,11 +727,7 @@ impl LiveTrySession {
             ));
             body.push_str(&format!("{cmd}\n"));
             body.push_str(
-                "printf '\\n\\033[1;36m[Command exited %d — interactive sandbox shell remains open; type exit to close]\\033[0m\\n' \"$?\"\n",
-            );
-        } else {
-            body.push_str(
-                "printf '\\033[2mType commands here (all network traffic routes through the RepoForge proxy; type exit to close).\\033[0m\\n\\n'\n",
+                "printf '\\n\\033[1;36m[Command exited %d -- interactive sandbox shell remains open; type exit or click DESTROY SESSION]\\033[0m\\n' \"$?\"\n",
             );
         }
         body.push_str("exec \"${SHELL:-bash}\" -i\n");
@@ -740,22 +743,24 @@ impl LiveTrySession {
     }
 
     /// Best-effort cross-OS launch of a native host terminal emulator directly inside the isolated sandbox.
-    /// Honors `REPOFORGE_TERMINAL` override first, then OS-appropriate native terminals.
-    pub fn launch_desktop_terminal(&self, initial_cmd: Option<&str>) -> Result<String, String> {
+    /// Tracks both the spawned terminal PID and inner shell PID so DESTROY SESSION and GC ORPHANS
+    /// cleanly kill the server and close the terminal window with zero residue.
+    pub fn launch_desktop_terminal(&mut self, initial_cmd: Option<&str>) -> Result<String, String> {
         let launcher = self.write_terminal_launcher(initial_cmd)?;
         let launcher_str = launcher.display().to_string();
 
         if let Ok(custom) = std::env::var("REPOFORGE_TERMINAL") {
             let bin = custom.trim();
             if !bin.is_empty() && crate::binary_exists_on_path(bin) {
-                Command::new(bin)
+                let child = Command::new(bin)
                     .args(["-e", &launcher_str])
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .spawn()
                     .map_err(|e| format!("failed to spawn REPOFORGE_TERMINAL ({bin}): {e}"))?;
+                let _ = self.sandbox.track_pid(child.id());
                 return Ok(format!(
-                    "Launched {bin} (REPOFORGE_TERMINAL) inside isolated sandbox."
+                    "Launched {bin} (REPOFORGE_TERMINAL) inside isolated sandbox (tracked for clean DESTROY SESSION)."
                 ));
             }
         }
@@ -767,13 +772,16 @@ impl LiveTrySession {
             } else {
                 "Terminal"
             };
-            Command::new("open")
+            let child = Command::new("open")
                 .args(["-a", app, &launcher_str])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()
                 .map_err(|e| format!("failed to open macOS {app}: {e}"))?;
-            return Ok(format!("Launched macOS {app} inside isolated sandbox."));
+            let _ = self.sandbox.track_pid(child.id());
+            return Ok(format!(
+                "Launched macOS {app} inside isolated sandbox (tracked for clean DESTROY SESSION)."
+            ));
         }
 
         #[cfg(target_os = "windows")]
@@ -785,7 +793,7 @@ impl LiveTrySession {
                 .map(|c| format!("{c} & "))
                 .unwrap_or_default();
             if crate::binary_exists_on_path("wt.exe") {
-                Command::new("wt.exe")
+                let child = Command::new("wt.exe")
                     .args([
                         "-d",
                         &work,
@@ -797,24 +805,30 @@ impl LiveTrySession {
                     .stderr(Stdio::null())
                     .spawn()
                     .map_err(|e| format!("failed to spawn Windows Terminal (wt.exe): {e}"))?;
+                let _ = self.sandbox.track_pid(child.id());
                 return Ok(
-                    "Launched Windows Terminal (wt.exe) inside isolated sandbox.".to_string(),
+                    "Launched Windows Terminal (wt.exe) inside isolated sandbox (tracked for clean DESTROY SESSION)."
+                        .to_string(),
                 );
             }
-            Command::new("cmd.exe")
+            let child = Command::new("cmd.exe")
                 .args([
                     "/C",
                     "start",
                     "RepoForge Sandbox",
                     "cmd",
                     "/K",
-                    &format!("cd /d "{work}" & {run_tail}echo RepoForge Sandbox Ready"),
+                    &format!("cd /d \"{work}\" & {run_tail}echo RepoForge Sandbox Ready"),
                 ])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()
                 .map_err(|e| format!("failed to spawn cmd.exe: {e}"))?;
-            return Ok("Launched Windows Command Prompt inside isolated sandbox.".to_string());
+            let _ = self.sandbox.track_pid(child.id());
+            return Ok(
+                "Launched Windows Command Prompt inside isolated sandbox (tracked for clean DESTROY SESSION)."
+                    .to_string(),
+            );
         }
 
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -837,9 +851,13 @@ impl LiveTrySession {
                         .arg(&launcher_str)
                         .stdout(Stdio::null())
                         .stderr(Stdio::null());
-                    cmd.spawn()
+                    let child = cmd
+                        .spawn()
                         .map_err(|e| format!("failed to spawn {bin}: {e}"))?;
-                    return Ok(format!("Launched {bin} inside isolated sandbox."));
+                    let _ = self.sandbox.track_pid(child.id());
+                    return Ok(format!(
+                        "Launched {bin} inside isolated sandbox (tracked for clean DESTROY SESSION)."
+                    ));
                 }
             }
             Err("No supported desktop terminal found on PATH (set REPOFORGE_TERMINAL or use Copy Shell Cmd).".to_string())

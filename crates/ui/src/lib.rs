@@ -649,8 +649,8 @@ async fn post_try_open_terminal(
     Json(req): Json<OpenTerminalRequest>,
 ) -> Result<Json<TerminalLaunchResponse>, (StatusCode, String)> {
     let started = std::time::Instant::now();
-    let guard = state.sessions.lock().await;
-    let Some(session) = guard.get(&req.session_id) else {
+    let mut guard = state.sessions.lock().await;
+    let Some(session) = guard.get_mut(&req.session_id) else {
         let msg = format!("session '{}' not found", req.session_id);
         state.record_debug(
             "POST /api/try/open-terminal",
@@ -2819,8 +2819,14 @@ async function openNativeTerminal(initialCmd = null) {
   } else {
     const d = await res.json();
     logClientDebug('OPEN TERMINAL', true, `${d.message}${payload.command ? ' :: ' + payload.command : ''}`);
-    finishOpStatus('ok', d.message + (payload.command ? ` (running "${payload.command}")` : ''), null);
-    setTerminalOutput(`[DESKTOP TERMINAL] ${d.message}${payload.command ? '\nExecuting: ' + payload.command : ''}`);
+    finishOpStatus('ok', 'NATIVE TERMINAL ACTIVE · Test in your browser, then click DESTROY SESSION when finished to stop & wipe everything', null);
+    setTerminalOutput(
+      `[DESKTOP TERMINAL] ${d.message}${payload.command ? '\nExecuting: ' + payload.command : ''}\n\n` +
+      `NEXT STEPS:\n` +
+      `  1. Watch the native terminal for a Local URL (e.g. http://localhost:5173) and open it in your browser.\n` +
+      `  2. A dev server stays running in that terminal window while you test -- this is normal.\n` +
+      `  3. When finished, click DESTROY SESSION below: RepoForge will kill the server/terminal, shut down the proxy, and wipe the sandbox directory cleanly.`
+    );
   }
 }
 
@@ -2885,7 +2891,7 @@ wbDestroyBtn.addEventListener('click', async () => {
     consoleEl.className = 'console-well chamfer-box ' + (rep.teardown_diff_clean ? 'PASS' : 'FAIL_TEARDOWN');
     consoleEl.textContent =
       `[SESSION DESTROYED: ${rep.manifest_id}]\n` +
-      `TEARDOWN CLEAN  : ${rep.teardown_diff_clean}\n` +
+      `TEARDOWN CLEAN  : ${rep.teardown_diff_clean} (sandbox files, egress proxy, and tracked native terminals/servers terminated)\n` +
       `OBSERVED EGRESS : ${(rep.observed_egress_domains || []).join(', ') || 'none'}\n` +
       `VIOLATIONS      : ${(rep.egress_violations || []).join(', ') || 'none'}`;
   } catch (e) {

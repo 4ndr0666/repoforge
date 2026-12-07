@@ -73,6 +73,11 @@ impl SandboxRun {
             }
             let raw = fs::read_to_string(&path)?;
             if let Ok(journal) = serde_json::from_str::<RunJournal>(&raw) {
+                for pid in read_terminal_pids(&journal.sandbox_root) {
+                    if terminate_pid(pid) {
+                        report.pids_terminated += 1;
+                    }
+                }
                 for pid in &journal.pids {
                     if terminate_pid(*pid) {
                         report.pids_terminated += 1;
@@ -185,9 +190,18 @@ impl SandboxRun {
         let mut cmd = self.build_command(program, args, extra_env);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let child = cmd.spawn()?;
-        self.journal.pids.push(child.id());
-        persist_journal(&self.journal_path, &self.journal)?;
+        self.track_pid(child.id())?;
         Ok(child)
+    }
+
+    /// Record an externally spawned PID (e.g., native desktop terminal emulator) in the
+    /// write-ahead journal so teardown and orphan GC always terminate it.
+    pub fn track_pid(&mut self, pid: u32) -> Result<(), SandboxError> {
+        if !self.journal.pids.contains(&pid) {
+            self.journal.pids.push(pid);
+            persist_journal(&self.journal_path, &self.journal)?;
+        }
+        Ok(())
     }
 
     pub fn run_command(
@@ -249,6 +263,9 @@ impl SandboxRun {
     }
 
     fn teardown_inner(&mut self) -> Result<(), SandboxError> {
+        for pid in read_terminal_pids(&self.paths.root) {
+            let _ = terminate_pid(pid);
+        }
         for pid in &self.journal.pids {
             let _ = terminate_pid(*pid);
         }
@@ -321,6 +338,16 @@ fn relax_permissions_recursive(path: &Path) {
             }
         }
     }
+}
+
+fn read_terminal_pids(sandbox_root: &Path) -> Vec<u32> {
+    let path = sandbox_root.join("terminal_pids.txt");
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    raw.lines()
+        .filter_map(|line| line.trim().parse::<u32>().ok())
+        .collect()
 }
 
 fn persist_journal(path: &Path, journal: &RunJournal) -> Result<(), SandboxError> {
@@ -480,5 +507,44 @@ mod tests {
         );
         let clean = run.teardown().expect("teardown after timeout");
         assert!(clean, "teardown must remain clean after timeout");
+    }
+
+    #[test]
+    fn sandbox_teardown_kills_detached_terminal_pids_recorded_in_file() {
+        let started = Instant::now();
+        let state_tmp = tempdir().expect("temp state dir");
+        let run =
+            SandboxRun::create(state_tmp.path(), "test/terminal-pid-fixture").expect("create");
+
+        // Simulate a detached desktop terminal / dev server writing its own PID into terminal_pids.txt.
+        let mut cmd = Command::new("sleep");
+        cmd.arg("30");
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
+        let mut child = cmd.spawn().expect("spawn simulated terminal process");
+        fs::write(
+            run.paths.root.join("terminal_pids.txt"),
+            format!(
+                "{}
+",
+                child.id()
+            ),
+        )
+        .expect("write terminal_pids.txt");
+
+        let clean = run.teardown().expect("teardown must kill terminal pids");
+        assert!(clean, "sandbox root and journal must be cleanly removed");
+        let status = child.wait().expect("reap terminated simulated terminal");
+        assert!(
+            !status.success(),
+            "simulated terminal process must be SIGKILLed"
+        );
+        assert!(
+            started.elapsed().as_secs() < 5,
+            "teardown must kill detached terminal immediately"
+        );
     }
 }
