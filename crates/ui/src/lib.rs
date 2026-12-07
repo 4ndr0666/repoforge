@@ -18,7 +18,7 @@ use repoforge_core::sandbox::{GcReport, SandboxRun};
 use repoforge_core::scorecard::Scorecard;
 use repoforge_core::verdict::HostOs;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -32,6 +32,18 @@ pub struct LoadedManifest {
     pub disclosure: PreflightDisclosure,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DebugEvent {
+    pub ts: String,
+    pub route: String,
+    pub session_id: Option<String>,
+    pub ok: bool,
+    pub status: u16,
+    pub duration_ms: u64,
+    pub exit_code: Option<i32>,
+    pub detail: String,
+}
+
 #[derive(Clone)]
 pub struct UiState {
     pub manifests: Arc<Vec<LoadedManifest>>,
@@ -39,6 +51,7 @@ pub struct UiState {
     pub ack_file: PathBuf,
     pub acks: Arc<Mutex<BTreeSet<String>>>,
     pub sessions: Arc<tokio::sync::Mutex<BTreeMap<String, LiveTrySession>>>,
+    pub debug_events: Arc<Mutex<VecDeque<DebugEvent>>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -153,7 +166,35 @@ impl UiState {
             ack_file,
             acks: Arc::new(Mutex::new(existing)),
             sessions: Arc::new(tokio::sync::Mutex::new(BTreeMap::new())),
+            debug_events: Arc::new(Mutex::new(VecDeque::with_capacity(100))),
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_debug(
+        &self,
+        route: &str,
+        session_id: Option<String>,
+        ok: bool,
+        status: StatusCode,
+        duration_ms: u64,
+        exit_code: Option<i32>,
+        detail: impl Into<String>,
+    ) {
+        let mut guard = self.debug_events.lock().expect("debug_events lock");
+        if guard.len() >= 100 {
+            guard.pop_front();
+        }
+        guard.push_back(DebugEvent {
+            ts: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            route: route.to_string(),
+            session_id,
+            ok,
+            status: status.as_u16(),
+            duration_ms,
+            exit_code,
+            detail: detail.into(),
+        });
     }
 
     fn persist(&self, set: &BTreeSet<String>) {
@@ -188,6 +229,7 @@ pub fn build_router(state: UiState) -> Router {
         .route("/api/try/open-terminal", post(post_try_open_terminal))
         .route("/api/try/stop", post(post_try_stop))
         .route("/api/gc", post(post_gc))
+        .route("/api/debug/events", get(list_debug_events))
         .with_state(state)
 }
 
@@ -258,6 +300,7 @@ async fn post_verify(
         ));
     };
 
+    let started = std::time::Instant::now();
     let card = execute_manifest(
         &entry.manifest,
         &entry.raw_bytes,
@@ -265,6 +308,15 @@ async fn post_verify(
         HostOs::current(),
     )
     .await;
+    state.record_debug(
+        "POST /api/verify",
+        None,
+        matches!(card.verdict, repoforge_core::verdict::Verdict::Pass),
+        StatusCode::OK,
+        started.elapsed().as_millis() as u64,
+        None,
+        format!("{} -> {:?}", req.manifest_id, card.verdict),
+    );
     Ok(Json(card))
 }
 
@@ -300,10 +352,37 @@ async fn post_try_start(
         ));
     };
 
-    let session = LiveTrySession::start(&entry.manifest, &state.state_dir, HostOs::current())
-        .await
-        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let started = std::time::Instant::now();
+    let session =
+        match LiveTrySession::start(&entry.manifest, &state.state_dir, HostOs::current()).await {
+            Ok(s) => s,
+            Err(e) => {
+                state.record_debug(
+                    "POST /api/try/start",
+                    None,
+                    false,
+                    StatusCode::BAD_REQUEST,
+                    started.elapsed().as_millis() as u64,
+                    None,
+                    format!("{} -> {}", req.manifest_id, e),
+                );
+                return Err((StatusCode::BAD_REQUEST, e));
+            }
+        };
     let info = session.info.clone();
+    state.record_debug(
+        "POST /api/try/start",
+        Some(info.session_id.clone()),
+        true,
+        StatusCode::OK,
+        started.elapsed().as_millis() as u64,
+        Some(0),
+        format!(
+            "{} recipe={}",
+            info.manifest_id,
+            info.detected_recipe.as_deref().unwrap_or("none")
+        ),
+    );
     state
         .sessions
         .lock()
@@ -333,36 +412,107 @@ async fn post_try_install(
     State(state): State<UiState>,
     Json(req): Json<StopSessionRequest>,
 ) -> Result<Json<ExecOutput>, (StatusCode, String)> {
+    let started = std::time::Instant::now();
     let mut guard = state.sessions.lock().await;
     let Some(session) = guard.get_mut(&req.session_id) else {
-        return Err((
+        let msg = format!("session '{}' not found", req.session_id);
+        state.record_debug(
+            "POST /api/try/install",
+            Some(req.session_id),
+            false,
             StatusCode::NOT_FOUND,
-            format!("session '{}' not found", req.session_id),
-        ));
+            started.elapsed().as_millis() as u64,
+            None,
+            msg.clone(),
+        );
+        return Err((StatusCode::NOT_FOUND, msg));
     };
-    session
-        .install_deps()
-        .await
-        .map(Json)
-        .map_err(|e| (StatusCode::BAD_REQUEST, e))
+    match session.install_deps().await {
+        Ok(out) => {
+            state.record_debug(
+                "POST /api/try/install",
+                Some(req.session_id),
+                out.exit_code == 0 && !out.timed_out,
+                StatusCode::OK,
+                out.duration_ms,
+                Some(out.exit_code),
+                format!(
+                    "cmd='{}' timed_out={} violations={}",
+                    out.command,
+                    out.timed_out,
+                    out.egress_violations.len()
+                ),
+            );
+            Ok(Json(out))
+        }
+        Err(e) => {
+            state.record_debug(
+                "POST /api/try/install",
+                Some(req.session_id),
+                false,
+                StatusCode::BAD_REQUEST,
+                started.elapsed().as_millis() as u64,
+                None,
+                e.clone(),
+            );
+            Err((StatusCode::BAD_REQUEST, e))
+        }
+    }
 }
 
 async fn post_try_exec(
     State(state): State<UiState>,
     Json(req): Json<ExecRequest>,
 ) -> Result<Json<ExecOutput>, (StatusCode, String)> {
+    let started = std::time::Instant::now();
     let mut guard = state.sessions.lock().await;
     let Some(session) = guard.get_mut(&req.session_id) else {
-        return Err((
+        let msg = format!("session '{}' not found", req.session_id);
+        state.record_debug(
+            "POST /api/try/exec",
+            Some(req.session_id),
+            false,
             StatusCode::NOT_FOUND,
-            format!("session '{}' not found", req.session_id),
-        ));
+            started.elapsed().as_millis() as u64,
+            None,
+            msg.clone(),
+        );
+        return Err((StatusCode::NOT_FOUND, msg));
     };
-    session
+    match session
         .exec_command_in(&req.command, req.cwd.as_deref())
         .await
-        .map(Json)
-        .map_err(|e| (StatusCode::BAD_REQUEST, e))
+    {
+        Ok(out) => {
+            state.record_debug(
+                "POST /api/try/exec",
+                Some(req.session_id),
+                out.exit_code == 0 && !out.timed_out,
+                StatusCode::OK,
+                out.duration_ms,
+                Some(out.exit_code),
+                format!(
+                    "cmd='{}' timed_out={} violations={}",
+                    out.command,
+                    out.timed_out,
+                    out.egress_violations.len()
+                ),
+            );
+            Ok(Json(out))
+        }
+        Err(e) => {
+            state.record_debug(
+                "POST /api/try/exec",
+                Some(req.session_id),
+                false,
+                StatusCode::BAD_REQUEST,
+                started.elapsed().as_millis() as u64,
+                None,
+                e.clone(),
+            );
+            Err((StatusCode::BAD_REQUEST, e))
+        }
+    }
 }
 
 async fn post_try_file(
@@ -444,7 +594,17 @@ async fn post_try_brief(
                 format!("unknown manifest {manifest_id}"),
             )
         })?;
+    let started = std::time::Instant::now();
     let brief = generate_repo_brief(&loaded.manifest, &work_dir).await;
+    state.record_debug(
+        "POST /api/try/brief",
+        Some(req.session_id),
+        true,
+        StatusCode::OK,
+        started.elapsed().as_millis() as u64,
+        Some(0),
+        format!("{} ai_assisted={}", manifest_id, brief.ai_assisted),
+    );
     Ok(Json(brief))
 }
 
@@ -476,13 +636,61 @@ async fn post_try_stop(
             format!("session '{}' not found", req.session_id),
         ));
     };
-    Ok(Json(live.destroy()))
+    let started = std::time::Instant::now();
+    let rep = live.destroy();
+    state.record_debug(
+        "POST /api/try/stop",
+        Some(req.session_id),
+        rep.teardown_diff_clean,
+        StatusCode::OK,
+        started.elapsed().as_millis() as u64,
+        Some(0),
+        format!(
+            "{} teardown_clean={} violations={}",
+            rep.manifest_id,
+            rep.teardown_diff_clean,
+            rep.egress_violations.len()
+        ),
+    );
+    Ok(Json(rep))
 }
 
 async fn post_gc(State(state): State<UiState>) -> Result<Json<GcReport>, (StatusCode, String)> {
-    SandboxRun::gc_orphans(&state.state_dir)
-        .map(Json)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+    let started = std::time::Instant::now();
+    match SandboxRun::gc_orphans(&state.state_dir) {
+        Ok(rep) => {
+            state.record_debug(
+                "POST /api/gc",
+                None,
+                true,
+                StatusCode::OK,
+                started.elapsed().as_millis() as u64,
+                Some(0),
+                format!(
+                    "journals={} pids={} dirs={}",
+                    rep.journals_swept, rep.pids_terminated, rep.dirs_removed
+                ),
+            );
+            Ok(Json(rep))
+        }
+        Err(e) => {
+            state.record_debug(
+                "POST /api/gc",
+                None,
+                false,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                started.elapsed().as_millis() as u64,
+                None,
+                e.to_string(),
+            );
+            Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+        }
+    }
+}
+
+async fn list_debug_events(State(state): State<UiState>) -> Json<Vec<DebugEvent>> {
+    let guard = state.debug_events.lock().expect("debug_events lock");
+    Json(guard.iter().cloned().collect())
 }
 
 const INDEX_HTML: &str = r##"<!DOCTYPE html>
@@ -1533,6 +1741,7 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
                     <span id="fm-cwd" class="fm-cwd">/</span>
                   </div>
                   <div class="fm-right">
+                    <button id="fm-debug-btn" class="btn-ghost" type="button" title="Dump server + client diagnostic trace into terminal">DEBUG</button>
                     <button id="fm-brief-btn" class="btn-ghost" type="button" title="Inspect README & package metadata to extract repo brief">BRIEF</button>
                     <button id="fm-install-btn" class="btn-ghost" type="button" disabled>INSTALL DEPS</button>
                     <button id="fm-up-btn" class="btn-ghost" type="button" disabled>↑ UP</button>
@@ -1600,6 +1809,29 @@ let FM_PARENT = null;
 let FM_ENTRIES = [];
 let FM_SORT = 'name';
 let FM_HAS_RECIPE = false;
+const CLIENT_DEBUG_LOG = [];
+
+function logClientDebug(action, ok, detail) {
+  if (CLIENT_DEBUG_LOG.length >= 50) CLIENT_DEBUG_LOG.shift();
+  CLIENT_DEBUG_LOG.push({
+    ts: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+    action,
+    ok: Boolean(ok),
+    detail: String(detail ?? '').slice(0, 240)
+  });
+}
+
+function fmtDur(ms) {
+  const n = Number(ms || 0);
+  return n >= 1000 ? (n / 1000).toFixed(1) + 's' : n + 'ms';
+}
+
+window.addEventListener('error', ev => {
+  logClientDebug('window.error', false, `${ev.message || 'unknown'} (${ev.filename || ''}:${ev.lineno || 0})`);
+});
+window.addEventListener('unhandledrejection', ev => {
+  logClientDebug('unhandledrejection', false, String(ev.reason || 'unknown'));
+});
 
 function escHtml(v) {
   return String(v ?? '')
@@ -1637,6 +1869,7 @@ const wbDestroyBtn = document.getElementById('wb-destroy-btn');
 
 const fmCwdEl = document.getElementById('fm-cwd');
 const fmTbodyEl = document.getElementById('fm-tbody');
+const fmDebugBtn = document.getElementById('fm-debug-btn');
 const fmBriefBtn = document.getElementById('fm-brief-btn');
 const fmInstallBtn = document.getElementById('fm-install-btn');
 const telEgressEl = document.getElementById('tel-egress');
@@ -1973,13 +2206,22 @@ async function runWorkbenchCmd() {
       body: JSON.stringify({ session_id: ACTIVE_SESSION.session_id, command: cmd, cwd: FM_CWD })
     });
     if (!res.ok) {
-      setTerminalOutput('[ERROR]\n' + await res.text());
+      const errText = await res.text();
+      logClientDebug('RUN', false, `HTTP ${res.status}: ${errText}`);
+      setTerminalOutput(`[RUN ERROR · HTTP ${res.status}]\n${errText}`);
     } else {
       const d = await res.json();
+      const statusTag = d.timed_out
+        ? `TIMEOUT (exit ${d.exit_code} · ${fmtDur(d.duration_ms)})`
+        : (d.exit_code === 0 ? `OK (exit 0 · ${fmtDur(d.duration_ms)})` : `FAILED (exit ${d.exit_code} · ${fmtDur(d.duration_ms)})`);
+      const stderrHeader = d.exit_code === 0 && !d.timed_out
+        ? '\n[stderr / warnings (exit 0)]\n'
+        : '\n[stderr]\n';
+      logClientDebug('RUN', d.exit_code === 0 && !d.timed_out, `${d.command} -> ${statusTag}`);
       setTerminalOutput(
-        `/${d.cwd_rel || ''} $ ${d.command}   (exit ${d.exit_code})\n` +
+        `[RUN: ${statusTag}] /${d.cwd_rel || ''} $ ${d.command}\n` +
         `[egress: ${(d.observed_egress_domains || []).join(', ') || 'none'} | violations: ${(d.egress_violations || []).length}]\n\n` +
-        `${d.stdout}${d.stderr ? '\n[stderr]\n' + d.stderr : ''}`
+        `${d.stdout}${d.stderr ? stderrHeader + d.stderr : ''}`
       );
       await loadFileManager(FM_CWD);
     }
@@ -2004,17 +2246,27 @@ fmInstallBtn.addEventListener('click', async () => {
       body: JSON.stringify({ session_id: ACTIVE_SESSION.session_id })
     });
     if (!res.ok) {
-      setTerminalOutput('[INSTALL DEPS]\n' + await res.text());
+      const errText = await res.text();
+      logClientDebug('INSTALL DEPS', false, `HTTP ${res.status}: ${errText}`);
+      setTerminalOutput(`[INSTALL DEPS ERROR · HTTP ${res.status}]\n${errText}`);
     } else {
       const d = await res.json();
+      const statusTag = d.timed_out
+        ? `TIMEOUT (exit ${d.exit_code} · ${fmtDur(d.duration_ms)})`
+        : (d.exit_code === 0 ? `OK (exit 0 · ${fmtDur(d.duration_ms)})` : `FAILED (exit ${d.exit_code} · ${fmtDur(d.duration_ms)})`);
+      const stderrHeader = d.exit_code === 0 && !d.timed_out
+        ? '\n[stderr / warnings (exit 0 — install succeeded)]\n'
+        : '\n[stderr]\n';
+      logClientDebug('INSTALL DEPS', d.exit_code === 0 && !d.timed_out, `${d.command} -> ${statusTag}`);
       setTerminalOutput(
-        `[INSTALL DEPS] $ ${d.command}   (exit ${d.exit_code})\n` +
+        `[INSTALL DEPS: ${statusTag}] $ ${d.command}\n` +
         `[egress: ${(d.observed_egress_domains || []).join(', ') || 'none'} | violations: ${(d.egress_violations || []).length}]\n\n` +
-        `${d.stdout}${d.stderr ? '\n[stderr]\n' + d.stderr : ''}`
+        `${d.stdout}${d.stderr ? stderrHeader + d.stderr : ''}`
       );
       await loadFileManager(FM_CWD);
     }
   } catch (e) {
+    logClientDebug('INSTALL DEPS', false, String(e));
     setTerminalOutput('[INSTALL DEPS ERROR]\n' + e);
   } finally {
     await refreshTelemetry();
@@ -2025,6 +2277,46 @@ fmInstallBtn.addEventListener('click', async () => {
 fmUpBtn.addEventListener('click', () => {
   if (FM_PARENT !== null && FM_PARENT !== undefined) loadFileManager(FM_PARENT);
 });
+async function dumpDebugTrace() {
+  fmDebugBtn.disabled = true;
+  fmDebugBtn.textContent = 'TRACING...';
+  try {
+    const res = await fetch('/api/debug/events');
+    const serverEvents = res.ok ? await res.json() : [{ error: `HTTP ${res.status}` }];
+    const lines = [
+      '[DEBUG TRACE — COPY & PASTE TO REPORT]',
+      `SESSION : ${ACTIVE_SESSION ? `${ACTIVE_SESSION.manifest_id} (${ACTIVE_SESSION.session_id})` : 'none'}`,
+      `CWD     : /${FM_CWD}   |   RECIPE: ${FM_HAS_RECIPE ? (fmInstallBtn.title || 'detected') : 'none'}`,
+      `TELEM   : EGRESS=${telEgressEl.textContent} | REQ=${telReqEl.textContent} | VIOL=${telViolEl.textContent} | SPEND=${telSpendEl.textContent}`,
+      '',
+      '--- SERVER EVENTS (last 20) ---',
+      ...serverEvents.slice(-20).map(ev =>
+        ev.error
+          ? `  [fetch error] ${ev.error}`
+          : `  ${ev.ts}  ${ev.ok ? 'OK  ' : 'FAIL'}  HTTP ${ev.status}  ${fmtDur(ev.duration_ms)}  ${ev.route}  exit=${ev.exit_code ?? '-'}  ${ev.detail}`
+      ),
+      '',
+      '--- CLIENT EVENTS (last 20) ---',
+      ...(CLIENT_DEBUG_LOG.length
+        ? CLIENT_DEBUG_LOG.slice(-20).map(ev => `  ${ev.ts}  ${ev.ok ? 'OK  ' : 'FAIL'}  ${ev.action}  ${ev.detail}`)
+        : ['  (none)'])
+    ];
+    const report = lines.join('\n');
+    setTerminalOutput(report);
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(report);
+      }
+    } catch (_) {}
+  } catch (e) {
+    setTerminalOutput('[DEBUG TRACE ERROR]\n' + e);
+  } finally {
+    fmDebugBtn.disabled = false;
+    fmDebugBtn.textContent = 'DEBUG';
+  }
+}
+
+fmDebugBtn.addEventListener('click', dumpDebugTrace);
 fmBriefBtn.addEventListener('click', runRepoBrief);
 fmRefreshBtn.addEventListener('click', async () => { await loadFileManager(FM_CWD); await refreshTelemetry(); });
 fmSortNameBtn.addEventListener('click', () => {
@@ -2331,6 +2623,36 @@ Connection: close
         assert!(
             brief_resp.contains("404 Not Found"),
             "brief 404: {brief_resp}"
+        );
+
+        let exec_body = r#"{"session_id":"nonexistent-session","command":"echo hi"}"#;
+        let exec_req = format!(
+            "POST /api/try/exec HTTP/1.1
+Host: 127.0.0.1
+Content-Type: application/json
+Content-Length: {}
+Connection: close
+
+{}",
+            exec_body.len(),
+            exec_body
+        );
+        let exec_resp = http_exchange(addr, &exec_req).await;
+        assert!(exec_resp.contains("404 Not Found"), "exec 404: {exec_resp}");
+
+        let dbg_resp = http_exchange(
+            addr,
+            "GET /api/debug/events HTTP/1.1
+Host: 127.0.0.1
+Connection: close
+
+",
+        )
+        .await;
+        assert!(dbg_resp.contains("200 OK"), "debug events 200: {dbg_resp}");
+        assert!(
+            dbg_resp.contains("POST /api/try/exec"),
+            "debug events should record exec 404: {dbg_resp}"
         );
 
         handle.abort();

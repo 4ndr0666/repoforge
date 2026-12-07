@@ -5,7 +5,7 @@
 use chrono::{DateTime, Local, Utc};
 use repoforge_core::manifest::RepoManifest;
 use repoforge_core::proxy::{EgressBudgetProxy, ProxyPolicy};
-use repoforge_core::sandbox::{SandboxPaths, SandboxRun};
+use repoforge_core::sandbox::{SandboxError, SandboxPaths, SandboxRun};
 use repoforge_core::verdict::{AdapterKind, HostOs};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -202,6 +202,10 @@ pub struct ExecOutput {
     pub exit_code: i32,
     pub stdout: String,
     pub stderr: String,
+    #[serde(default)]
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub timed_out: bool,
     pub observed_egress_domains: Vec<String>,
     pub egress_violations: Vec<String>,
     pub measured_token_spend_usd: f64,
@@ -538,11 +542,13 @@ impl LiveTrySession {
         })
     }
 
-    /// Execute an arbitrary shell command inside this isolated sandbox + proxy, optionally anchored to a subdirectory.
-    pub async fn exec_command_in(
+    /// Execute an arbitrary shell command inside this isolated sandbox + proxy with an explicit
+    /// timeout so long-running dev servers never deadlock the workbench UI.
+    async fn exec_command_with_timeout(
         &mut self,
         command: &str,
         rel_cwd: Option<&str>,
+        timeout: std::time::Duration,
     ) -> Result<ExecOutput, String> {
         let cwd_rel = rel_cwd.unwrap_or("").trim().trim_start_matches('/');
         let full_cmd = if cwd_rel.is_empty() || cwd_rel == "." {
@@ -552,46 +558,84 @@ impl LiveTrySession {
             format!("cd '{}' && {}", target.display(), command)
         };
 
-        let out = self
+        let started = std::time::Instant::now();
+        let res = self
             .sandbox
-            .run_command_async("sh", &["-c".to_string(), full_cmd], &self.extra_env)
-            .await
-            .map_err(|e| format!("exec error: {e}"))?;
+            .run_command_async_timeout(
+                "sh",
+                &["-c".to_string(), full_cmd],
+                &self.extra_env,
+                timeout,
+            )
+            .await;
+        let duration_ms = started.elapsed().as_millis() as u64;
         let snap = self.proxy.snapshot();
         self.info.observed_egress_domains = snap.observed_domains.iter().cloned().collect();
         self.info.egress_violations = snap.egress_violations.clone();
         self.info.measured_token_spend_usd = snap.measured_spend_usd;
 
-        Ok(ExecOutput {
-            session_id: self.info.session_id.clone(),
-            command: command.to_string(),
-            cwd_rel: cwd_rel.to_string(),
-            exit_code: out.status.code().unwrap_or(-1),
-            stdout: String::from_utf8_lossy(&out.stdout)
-                .chars()
-                .take(16384)
-                .collect(),
-            stderr: String::from_utf8_lossy(&out.stderr)
-                .chars()
-                .take(8192)
-                .collect(),
-            observed_egress_domains: snap.observed_domains.into_iter().collect(),
-            egress_violations: snap.egress_violations,
-            measured_token_spend_usd: snap.measured_spend_usd,
-        })
+        match res {
+            Ok(out) => Ok(ExecOutput {
+                session_id: self.info.session_id.clone(),
+                command: command.to_string(),
+                cwd_rel: cwd_rel.to_string(),
+                exit_code: out.status.code().unwrap_or(-1),
+                stdout: String::from_utf8_lossy(&out.stdout)
+                    .chars()
+                    .take(16384)
+                    .collect(),
+                stderr: String::from_utf8_lossy(&out.stderr)
+                    .chars()
+                    .take(8192)
+                    .collect(),
+                duration_ms,
+                timed_out: false,
+                observed_egress_domains: snap.observed_domains.into_iter().collect(),
+                egress_violations: snap.egress_violations,
+                measured_token_spend_usd: snap.measured_spend_usd,
+            }),
+            Err(SandboxError::CommandTimeout(secs)) => Ok(ExecOutput {
+                session_id: self.info.session_id.clone(),
+                command: command.to_string(),
+                cwd_rel: cwd_rel.to_string(),
+                exit_code: 124,
+                stdout: String::new(),
+                stderr: format!(
+                    "[TIMEOUT after {secs}s] Process group terminated so the workbench stays responsive.\nTip: Long-running servers (e.g. npm run dev, vite, next dev) should be launched via OPEN TERMINAL instead of one-shot RUN."
+                ),
+                duration_ms,
+                timed_out: true,
+                observed_egress_domains: snap.observed_domains.into_iter().collect(),
+                egress_violations: snap.egress_violations,
+                measured_token_spend_usd: snap.measured_spend_usd,
+            }),
+            Err(e) => Err(format!("exec error: {e}")),
+        }
+    }
+
+    /// Execute an arbitrary shell command inside this isolated sandbox + proxy (60s timeout),
+    /// optionally anchored to a subdirectory.
+    pub async fn exec_command_in(
+        &mut self,
+        command: &str,
+        rel_cwd: Option<&str>,
+    ) -> Result<ExecOutput, String> {
+        self.exec_command_with_timeout(command, rel_cwd, std::time::Duration::from_secs(60))
+            .await
     }
 
     pub async fn exec_command(&mut self, command: &str) -> Result<ExecOutput, String> {
         self.exec_command_in(command, None).await
     }
 
-    /// Run auto-detected per-language dependency install inside the isolated sandbox.
+    /// Run auto-detected per-language dependency install inside the isolated sandbox (180s timeout).
     pub async fn install_deps(&mut self) -> Result<ExecOutput, String> {
         let Some((_label, cmd)) = detect_install_recipe_for_dir(&self.sandbox.paths.work_dir)
         else {
             return Err("No automated language recipe detected (no package.json, pyproject.toml, requirements.txt, Cargo.toml, or Dockerfile found).".to_string());
         };
-        self.exec_command_in(&cmd, None).await
+        self.exec_command_with_timeout(&cmd, None, std::time::Duration::from_secs(180))
+            .await
     }
 
     /// Read a text file safely inside work_dir (prevents path traversal).

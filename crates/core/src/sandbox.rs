@@ -15,6 +15,8 @@ pub enum SandboxError {
     Json(#[from] serde_json::Error),
     #[error("teardown left residual sandbox directory: {0}")]
     ResidualDirectory(PathBuf),
+    #[error("command timed out after {0}s")]
+    CommandTimeout(u64),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -199,19 +201,44 @@ impl SandboxRun {
         Ok(out)
     }
 
-    /// Async-safe command runner: offloads blocking wait_with_output() to Tokio's blocking pool
-    /// so local EgressBudgetProxy tasks are never starved on Axum/Tokio worker threads.
+    /// Async-safe command runner with a default 180s timeout so hung child processes never
+    /// starve Tokio worker threads or lock the UI session mutex indefinitely.
     pub async fn run_command_async(
         &mut self,
         program: &str,
         args: &[String],
         extra_env: &BTreeMap<String, String>,
     ) -> Result<Output, SandboxError> {
+        self.run_command_async_timeout(
+            program,
+            args,
+            extra_env,
+            std::time::Duration::from_secs(180),
+        )
+        .await
+    }
+
+    /// Async-safe command runner with an explicit timeout; kills the entire tracked process group
+    /// if the deadline expires.
+    pub async fn run_command_async_timeout(
+        &mut self,
+        program: &str,
+        args: &[String],
+        extra_env: &BTreeMap<String, String>,
+        timeout: std::time::Duration,
+    ) -> Result<Output, SandboxError> {
         let child = self.spawn_tracked(program, args, extra_env)?;
-        tokio::task::spawn_blocking(move || child.wait_with_output())
-            .await
-            .map_err(|e| SandboxError::Io(std::io::Error::other(e.to_string())))?
-            .map_err(SandboxError::Io)
+        let pid = child.id();
+        let handle = tokio::task::spawn_blocking(move || child.wait_with_output());
+        match tokio::time::timeout(timeout, handle).await {
+            Ok(join_res) => join_res
+                .map_err(|e| SandboxError::Io(std::io::Error::other(e.to_string())))?
+                .map_err(SandboxError::Io),
+            Err(_) => {
+                let _ = terminate_pid(pid);
+                Err(SandboxError::CommandTimeout(timeout.as_secs()))
+            }
+        }
     }
 
     /// Deterministic teardown: reap tracked processes, remove sandbox tree, verify clean diff.
@@ -427,5 +454,31 @@ mod tests {
             .teardown()
             .expect("teardown must relax readonly permissions and clean up");
         assert!(clean, "teardown_diff_clean must be true for readonly trees");
+    }
+
+    #[tokio::test]
+    async fn sandbox_run_command_async_timeout_kills_hanging_child() {
+        let started = Instant::now();
+        let state_tmp = tempdir().expect("temp state dir");
+        let mut run = SandboxRun::create(state_tmp.path(), "test/timeout-fixture").expect("create");
+        let err = run
+            .run_command_async_timeout(
+                "sleep",
+                &["30".to_string()],
+                &BTreeMap::new(),
+                std::time::Duration::from_secs(1),
+            )
+            .await
+            .expect_err("sleep 30 must time out after 1s");
+        assert!(
+            matches!(err, SandboxError::CommandTimeout(1)),
+            "expected CommandTimeout(1), got {err:?}"
+        );
+        assert!(
+            started.elapsed().as_secs() < 5,
+            "timeout must terminate hanging child immediately"
+        );
+        let clean = run.teardown().expect("teardown after timeout");
+        assert!(clean, "teardown must remain clean after timeout");
     }
 }
