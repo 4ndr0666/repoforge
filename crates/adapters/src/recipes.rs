@@ -874,6 +874,10 @@ impl LiveTrySession {
         self.proxy.telemetry_handle()
     }
 
+    pub fn bytes_handle(&self) -> std::sync::Arc<std::sync::atomic::AtomicU64> {
+        self.proxy.bytes_handle()
+    }
+
     pub fn destroy(self) -> DestroyReport {
         let snap = self.proxy.snapshot();
         self.proxy.shutdown();

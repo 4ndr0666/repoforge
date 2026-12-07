@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -21,11 +22,14 @@ pub struct ProxyTelemetry {
     pub budget_exceeded: bool,
     pub requests_allowed: usize,
     pub requests_blocked: usize,
+    #[serde(default)]
+    pub bytes_transferred: u64,
 }
 
 pub struct EgressBudgetProxy {
     pub addr: SocketAddr,
     telemetry: Arc<Mutex<ProxyTelemetry>>,
+    bytes_transferred: Arc<AtomicU64>,
     handle: JoinHandle<()>,
 }
 
@@ -34,7 +38,9 @@ impl EgressBudgetProxy {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         let telemetry = Arc::new(Mutex::new(ProxyTelemetry::default()));
+        let bytes_transferred = Arc::new(AtomicU64::new(0));
         let tel_clone = Arc::clone(&telemetry);
+        let bytes_clone = Arc::clone(&bytes_transferred);
 
         let handle = tokio::spawn(async move {
             loop {
@@ -43,8 +49,9 @@ impl EgressBudgetProxy {
                 };
                 let pol = policy.clone();
                 let tel = Arc::clone(&tel_clone);
+                let bytes = Arc::clone(&bytes_clone);
                 tokio::spawn(async move {
-                    let _ = handle_connection(stream, pol, tel).await;
+                    let _ = handle_connection(stream, pol, tel, bytes).await;
                 });
             }
         });
@@ -52,16 +59,23 @@ impl EgressBudgetProxy {
         Ok(Self {
             addr,
             telemetry,
+            bytes_transferred,
             handle,
         })
     }
 
     pub fn snapshot(&self) -> ProxyTelemetry {
-        self.telemetry.lock().expect("proxy telemetry lock").clone()
+        let mut snap = self.telemetry.lock().expect("proxy telemetry lock").clone();
+        snap.bytes_transferred = self.bytes_transferred.load(Ordering::Relaxed);
+        snap
     }
 
     pub fn telemetry_handle(&self) -> Arc<Mutex<ProxyTelemetry>> {
         Arc::clone(&self.telemetry)
+    }
+
+    pub fn bytes_handle(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.bytes_transferred)
     }
 
     pub fn shutdown(self) {
@@ -77,10 +91,32 @@ fn domain_allowed(host: &str, allowed: &[String]) -> bool {
     })
 }
 
+async fn pump_counted<R, W>(
+    mut reader: R,
+    mut writer: W,
+    counter: Arc<AtomicU64>,
+) -> std::io::Result<()>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let mut buf = [0u8; 16384];
+    loop {
+        let n = reader.read(&mut buf).await?;
+        if n == 0 {
+            let _ = writer.shutdown().await;
+            return Ok(());
+        }
+        writer.write_all(&buf[..n]).await?;
+        counter.fetch_add(n as u64, Ordering::Relaxed);
+    }
+}
+
 async fn handle_connection(
     mut stream: TcpStream,
     policy: ProxyPolicy,
     telemetry: Arc<Mutex<ProxyTelemetry>>,
+    bytes_transferred: Arc<AtomicU64>,
 ) -> std::io::Result<()> {
     let mut buf = [0u8; 4096];
     let n = stream.read(&mut buf).await?;
@@ -165,11 +201,15 @@ async fn handle_connection(
         }
         Decision::Allow if is_connect => {
             match TcpStream::connect(&target_authority).await {
-                Ok(mut upstream) => {
+                Ok(upstream) => {
                     stream
                         .write_all(b"HTTP/1.1 200 Connection Established\r\nX-Repoforge-Verdict: PASS\r\n\r\n")
                         .await?;
-                    let _ = tokio::io::copy_bidirectional(&mut stream, &mut upstream).await;
+                    let (cr, cw) = tokio::io::split(stream);
+                    let (ur, uw) = tokio::io::split(upstream);
+                    let b1 = Arc::clone(&bytes_transferred);
+                    let b2 = Arc::clone(&bytes_transferred);
+                    let _ = tokio::join!(pump_counted(cr, uw, b1), pump_counted(ur, cw, b2));
                 }
                 Err(e) => {
                     let body = format!("upstream connect failed: {e}");

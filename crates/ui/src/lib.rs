@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub const UI_VERSION: &str = repoforge_core::CRATE_VERSION;
@@ -49,6 +50,7 @@ pub struct TelemetryHandle {
     pub manifest_id: String,
     pub budget_cap_usd: f64,
     pub telemetry: Arc<Mutex<repoforge_core::proxy::ProxyTelemetry>>,
+    pub bytes: Arc<AtomicU64>,
 }
 
 #[derive(Clone)]
@@ -138,6 +140,7 @@ pub struct TelemetryResponse {
     pub budget_exceeded: bool,
     pub requests_allowed: usize,
     pub requests_blocked: usize,
+    pub bytes_transferred: u64,
 }
 
 pub fn load_manifests_from_dir(dir: &Path) -> Vec<LoadedManifest> {
@@ -403,6 +406,7 @@ async fn post_try_start(
         manifest_id: info.manifest_id.clone(),
         budget_cap_usd: info.budget_cap_usd,
         telemetry: session.telemetry_handle(),
+        bytes: session.bytes_handle(),
     };
     state
         .telemetry_handles
@@ -600,6 +604,7 @@ async fn post_try_telemetry(
         budget_exceeded: snap.budget_exceeded,
         requests_allowed: snap.requests_allowed,
         requests_blocked: snap.requests_blocked,
+        bytes_transferred: handle.bytes.load(Ordering::Relaxed),
     }))
 }
 
@@ -1894,7 +1899,7 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
         <div class="header-actions">
           <div class="telemetry-chip chamfer-box">MANIFESTS: <strong id="manifest-count">0</strong></div>
           <div class="telemetry-chip chamfer-box">LIVE SESSIONS: <strong id="session-count">0</strong></div>
-          <button id="gc-btn" class="btn-chamfer btn-sm btn-destructive" type="button" aria-label="Garbage collect orphaned sandboxes">GC ORPHANS</button>
+          <button id="gc-btn" class="btn-chamfer btn-sm btn-destructive" type="button" title="Clean up leftover sandbox folders or stray processes if RepoForge crashed or was force-closed" aria-label="Clean up crashed or leftover sandboxes">CLEANUP</button>
         </div>
       </header>
 
@@ -1930,6 +1935,10 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
                 <button id="run-btn" class="btn-chamfer btn-primary" type="button" disabled>VERIFY (SCORECARD)</button>
                 <button id="try-btn" class="btn-chamfer" type="button" disabled>START TRY SESSION</button>
               </div>
+              <div id="export-bar" class="hidden" style="display:flex;gap:8px;margin-bottom:10px;">
+                <button id="export-html-btn" class="btn-ghost recipe-ready" type="button" title="Download a self-contained HTML Evidence Card for this verification run">EXPORT SCORECARD (HTML)</button>
+                <button id="export-json-btn" class="btn-ghost" type="button" title="Copy the raw immutable Scorecard JSON to clipboard">COPY JSON</button>
+              </div>
               <div id="console-well" class="console-well chamfer-box">Awaiting operator target selection...</div>
             </div>
 
@@ -1944,7 +1953,7 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
               </div>
               <div id="wb-telemetry" class="wb-telemetry chamfer-box">
                 <span>EGRESS: <span id="tel-egress" class="tel-val">none</span></span>
-                <span>REQ: <span id="tel-req" class="tel-val">0 ok / 0 blk</span></span>
+                <span>NET: <span id="tel-req" class="tel-val">0 conn · 0 B</span></span>
                 <span>VIOLATIONS: <span id="tel-viol" class="tel-ok">0</span></span>
                 <span>SPEND: <span id="tel-spend" class="tel-val">$0.00 / $0.00</span></span>
               </div>
@@ -2049,6 +2058,7 @@ let FM_ENTRIES = [];
 let FM_SORT = 'name';
 let FM_HAS_RECIPE = false;
 let FM_DEPS_INSTALLED = true;
+let LAST_SCORECARDS = {};
 const CLIENT_DEBUG_LOG = [];
 
 function logClientDebug(action, ok, detail) {
@@ -2064,6 +2074,13 @@ function logClientDebug(action, ok, detail) {
 function fmtDur(ms) {
   const n = Number(ms || 0);
   return n >= 1000 ? (n / 1000).toFixed(1) + 's' : n + 'ms';
+}
+
+function fmtBytes(bytes) {
+  const b = Number(bytes || 0);
+  if (b >= 1024 * 1024) return (b / (1024 * 1024)).toFixed(1) + ' MB';
+  if (b >= 1024) return (b / 1024).toFixed(1) + ' KB';
+  return b + ' B';
 }
 
 window.addEventListener('error', ev => {
@@ -2096,6 +2113,9 @@ const inspTitleEl = document.getElementById('insp-title');
 const kvBodyEl = document.querySelector('#kv-table tbody');
 const runBtnEl = document.getElementById('run-btn');
 const tryBtnEl = document.getElementById('try-btn');
+const exportBarEl = document.getElementById('export-bar');
+const exportHtmlBtn = document.getElementById('export-html-btn');
+const exportJsonBtn = document.getElementById('export-json-btn');
 const consoleEl = document.getElementById('console-well');
 const gcBtnEl = document.getElementById('gc-btn');
 
@@ -2230,7 +2250,7 @@ async function refreshTelemetry() {
       ? t.observed_domains.join(', ')
       : (t.declared_egress_domains && t.declared_egress_domains.length ? t.declared_egress_domains.join(', ') + ' (declared)' : 'none');
     telEgressEl.textContent = doms;
-    telReqEl.textContent = `${t.requests_allowed} ok / ${t.requests_blocked} blk`;
+    telReqEl.textContent = `${t.requests_allowed} conn · ${fmtBytes(t.bytes_transferred)}` + (t.requests_blocked ? ` (${t.requests_blocked} blk)` : '');
     const vCount = (t.egress_violations || []).length;
     telViolEl.textContent = String(vCount);
     telViolEl.className = vCount > 0 ? 'tel-err' : 'tel-ok';
@@ -2494,6 +2514,7 @@ function selectManifest(id) {
   `;
   runBtnEl.disabled = false;
   tryBtnEl.disabled = false;
+  exportBarEl.classList.toggle('hidden', !LAST_SCORECARDS[id]);
 
   const live = SESSIONS.find(s => s.manifest_id === id);
   if (live) {
@@ -2536,6 +2557,8 @@ ${errMsg}`;
       return;
     }
     const d = await res.json();
+    LAST_SCORECARDS[targetId] = d;
+    exportBarEl.classList.remove('hidden');
     const r = d.rubric || {};
     consoleEl.className = 'console-well chamfer-box ' + (d.verdict || '');
     consoleEl.textContent =
@@ -2938,16 +2961,72 @@ gcBtnEl.addEventListener('click', async () => {
     await refreshSessions();
     showPreflightMode();
     consoleEl.className = 'console-well chamfer-box PASS';
-    consoleEl.textContent =
-      `[GC ORPHANS COMPLETE]\n` +
-      `Journals swept  : ${data.journals_swept}\n` +
-      `PIDs terminated : ${data.pids_terminated}\n` +
-      `Dirs removed    : ${data.dirs_removed}`;
+    const anySwept = (data.journals_swept || 0) + (data.pids_terminated || 0) + (data.dirs_removed || 0) > 0;
+    consoleEl.textContent = anySwept
+      ? `[CLEANUP COMPLETE]\n` +
+        `Crashed sessions swept : ${data.journals_swept}\n` +
+        `Stray processes killed : ${data.pids_terminated}\n` +
+        `Leftover folders wiped : ${data.dirs_removed}`
+      : `[CLEANUP COMPLETE — SYSTEM CLEAN]\n` +
+        `No crashed sandboxes, stray processes, or leftover folders found.\n` +
+        `(Use CLEANUP only if RepoForge crashed or was force-closed while a sandbox was active.)`;
   } catch (e) {
     showPreflightMode();
     consoleEl.className = 'console-well chamfer-box FAIL_TEARDOWN';
     consoleEl.textContent = '[GC ORPHANS ERROR] ' + e;
   } finally { gcBtnEl.disabled = false; }
+});
+
+function buildScorecardHtml(d) {
+  const r = d.rubric || {};
+  const title = escHtml(d.manifest_id || 'repoforge');
+  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>RepoForge Evidence Card — ${title}</title>` +
+    `<style>body{background:#080d11;color:#d6e0e3;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;padding:28px;max-width:860px;margin:0 auto;line-height:1.55}` +
+    `.card{border:1px solid #15ffff;background:#0e171d;padding:22px;border-radius:6px}h1{color:#15ffff;margin:0 0 8px;font-size:20px}` +
+    `.badge{display:inline-block;padding:3px 10px;border:1px solid #15ffff;color:#15ffff;font-weight:700;margin-bottom:14px}` +
+    `table{width:100%;border-collapse:collapse;margin:14px 0}td,th{border-bottom:1px solid #24353f;padding:7px 8px;text-align:left}` +
+    `th{color:#8fa3ad;font-size:12px;text-transform:uppercase}.foot{margin-top:16px;font-size:11px;color:#8fa3ad}</style></head><body>` +
+    `<div class="card"><h1>RepoForge Verification Evidence Card</h1>` +
+    `<div class="badge">${escHtml(d.verdict)} · GRADE ${escHtml(r.grade || '?')} (${r.total ?? 0}/100)</div>` +
+    `<table><tbody>` +
+    `<tr><th>Repository</th><td>${title}</td></tr>` +
+    `<tr><th>Commit SHA</th><td>${escHtml(d.commit_sha || '')}</td></tr>` +
+    `<tr><th>Cold Setup</th><td>${escHtml(d.cold_setup_ms)} ms</td></tr>` +
+    `<tr><th>Teardown Clean</th><td>${escHtml(d.teardown_diff_clean)}</td></tr>` +
+    `<tr><th>Observed Egress</th><td>${escHtml((d.observed_egress_domains || []).join(', ') || 'none')}</td></tr>` +
+    `<tr><th>Egress Violations</th><td>${escHtml((d.egress_violations || []).join(', ') || 'none')}</td></tr>` +
+    `<tr><th>Rubric Breakdown</th><td>Setup ${r.setup_friction}/25 · OS ${r.cross_platform_parity}/20 · Egress ${r.egress_hygiene}/25 · Cost ${r.cost_transparency}/15 · Teardown ${r.clean_teardown}/15</td></tr>` +
+    `<tr><th>Summary</th><td>${escHtml(d.summary || '')}</td></tr>` +
+    `</tbody></table>` +
+    `<div class="foot">Generated by RepoForge (${escHtml(d.timestamp_utc || new Date().toISOString())}) · Deterministic sandbox verification harness (AI-assisted development disclosure).</div>` +
+    `</div></body></html>`;
+}
+
+exportHtmlBtn.addEventListener('click', () => {
+  const d = LAST_SCORECARDS[ACTIVE_ID];
+  if (!d) return;
+  const html = buildScorecardHtml(d);
+  const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `repoforge-scorecard-${String(ACTIVE_ID || 'repo').replace(/[^a-zA-Z0-9._-]+/g, '-')}.html`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+});
+
+exportJsonBtn.addEventListener('click', async () => {
+  const d = LAST_SCORECARDS[ACTIVE_ID];
+  if (!d) return;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(JSON.stringify(d, null, 2));
+      exportJsonBtn.textContent = 'COPIED JSON';
+      setTimeout(() => { exportJsonBtn.textContent = 'COPY JSON'; }, 1500);
+    }
+  } catch (_) {}
 });
 
 async function init() {
