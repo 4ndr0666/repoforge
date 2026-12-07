@@ -1431,9 +1431,66 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
     overflow: hidden;
   }
 
+  .wb-status-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 6px 11px 7px;
+    margin-bottom: 8px;
+    font-family: var(--font-data);
+    font-size: 11px;
+    color: var(--text-secondary);
+    --c: 4px;
+    --bw: 1px;
+    --frame: linear-gradient(90deg, #273740 0%, #3d525d 50%, #273740 100%);
+    --plate: linear-gradient(180deg, #091015 0%, #060a0e 100%);
+  }
+  .wb-status-bar.st-running { --frame: linear-gradient(90deg, #0c5860 0%, var(--emitter) 50%, #0c5860 100%); color: var(--emitter); }
+  .wb-status-bar.st-ok { --frame: linear-gradient(90deg, #154e3c 0%, var(--success) 50%, #154e3c 100%); color: var(--success); }
+  .wb-status-bar.st-warn { --frame: linear-gradient(90deg, #664912 0%, #ffb84d 50%, #664912 100%); color: #ffd080; }
+  .wb-status-bar.st-err { --frame: linear-gradient(90deg, #5e1828 0%, #ff4b78 50%, #5e1828 100%); color: #ff7a99; }
+  .wb-status-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .wb-status-timer {
+    font-weight: 700;
+    white-space: nowrap;
+    letter-spacing: 0.05em;
+  }
+  .wb-progress-track {
+    position: relative;
+    height: 3px;
+    width: 100%;
+    background: rgba(60, 82, 94, 0.35);
+    overflow: hidden;
+    border-radius: 1px;
+  }
+  .wb-progress-fill {
+    height: 100%;
+    width: 0%;
+    background: var(--emitter);
+    transition: width 0.2s ease;
+  }
+  .wb-status-bar.st-running .wb-progress-fill {
+    position: absolute;
+    width: 34%;
+    animation: wb-sweep 1.3s ease-in-out infinite;
+    box-shadow: 0 0 8px var(--emitter);
+  }
+  .wb-status-bar.st-ok .wb-progress-fill { width: 100%; background: var(--success); }
+  .wb-status-bar.st-warn .wb-progress-fill { width: 100%; background: #ffb84d; }
+  .wb-status-bar.st-err .wb-progress-fill { width: 100%; background: #ff4b78; }
+  @keyframes wb-sweep {
+    0% { left: -35%; }
+    100% { left: 105%; }
+  }
+
   .wb-terminal {
     padding: 12px 14px;
-    height: 330px;
+    height: 275px;
     overflow: auto;
     font-family: var(--font-data);
     font-size: 12.5px;
@@ -1442,11 +1499,96 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
     white-space: pre-wrap;
     word-break: break-word;
     user-select: text;
-    margin-bottom: 12px;
+    margin-bottom: 8px;
     --c: 7px;
     --bw: 1px;
     --frame: linear-gradient(180deg, #1b282f 0%, #3d525d 100%);
     --plate: linear-gradient(180deg, #05090c 0%, #080e13 100%);
+  }
+
+  .ansi-bold { font-weight: 700; }
+  .ansi-dim { opacity: 0.68; }
+  .ansi-black { color: #6c7d87; }
+  .ansi-red { color: #ff6488; }
+  .ansi-green { color: #4dffb8; }
+  .ansi-yellow { color: #ffd166; }
+  .ansi-blue { color: #63b3ff; }
+  .ansi-magenta { color: #d68fff; }
+  .ansi-cyan { color: var(--emitter); }
+  .ansi-white { color: #e8f1f4; }
+  .ansi-bg-cyan { background: rgba(21, 255, 255, 0.22); color: #e8ffff; padding: 0 3px; }
+  .ansi-bg-yellow { background: rgba(255, 209, 102, 0.22); color: #fff0c2; padding: 0 3px; }
+  .ansi-bg-green { background: rgba(77, 255, 184, 0.22); color: #e0fff2; padding: 0 3px; }
+  .ansi-bg-red { background: rgba(255, 100, 136, 0.24); color: #ffe0e8; padding: 0 3px; }
+
+  .wb-callout {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    margin-bottom: 8px;
+    font-family: var(--font-data);
+    font-size: 11.5px;
+    color: #ffe2a8;
+    --c: 5px;
+    --bw: 1.5px;
+    --frame: linear-gradient(90deg, #8a5a10 0%, #ffb84d 50%, var(--emitter) 100%);
+    --plate: linear-gradient(180deg, #1b160a 0%, #100d07 100%);
+  }
+  .wb-callout-msg { flex: 1; min-width: 200px; line-height: 1.4; }
+  .wb-callout-btns { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+  .wb-actions-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    padding: 7px 10px;
+    margin-bottom: 10px;
+    --c: 5px;
+    --bw: 1px;
+    --frame: linear-gradient(90deg, #273740 0%, #445c68 50%, #273740 100%);
+    --plate: linear-gradient(180deg, #0b1318 0%, #070d11 100%);
+  }
+  .wb-actions-label {
+    font-family: var(--font-display);
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.12em;
+    color: var(--text-secondary);
+    margin-right: 4px;
+    white-space: nowrap;
+  }
+  .action-chip {
+    font-family: var(--font-data);
+    font-size: 11px;
+    padding: 4px 9px;
+    border-color: rgba(21, 255, 255, 0.35);
+    color: var(--metal-100);
+    background: rgba(21, 255, 255, 0.06);
+  }
+  .action-chip:hover:not(:disabled) {
+    border-color: var(--emitter);
+    color: var(--emitter);
+    background: rgba(21, 255, 255, 0.14);
+  }
+  .action-chip.is-server {
+    border-color: rgba(255, 184, 77, 0.55);
+    color: #ffd88a;
+    background: rgba(255, 184, 77, 0.08);
+  }
+  .action-chip.is-server:hover:not(:disabled) {
+    border-color: #ffb84d;
+    color: #fff0c2;
+    background: rgba(255, 184, 77, 0.18);
+  }
+  .chip-tag {
+    font-size: 9px;
+    opacity: 0.85;
+    margin-left: 5px;
+    letter-spacing: 0.06em;
   }
 
   .wb-cursor {
@@ -1731,7 +1873,28 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
                 <span>VIOLATIONS: <span id="tel-viol" class="tel-ok">0</span></span>
                 <span>SPEND: <span id="tel-spend" class="tel-val">$0.00 / $0.00</span></span>
               </div>
+              <div id="wb-status-bar" class="wb-status-bar chamfer-box">
+                <div class="wb-status-row">
+                  <span id="wb-status-text">READY · Install dependencies or click a Repo Action below</span>
+                  <span id="wb-status-timer" class="wb-status-timer">IDLE</span>
+                </div>
+                <div class="wb-progress-track"><div id="wb-progress-fill" class="wb-progress-fill"></div></div>
+              </div>
               <div id="wb-terminal" class="wb-terminal chamfer-box"></div>
+              <div id="wb-callout" class="wb-callout chamfer-box hidden">
+                <div id="wb-callout-msg" class="wb-callout-msg"></div>
+                <div class="wb-callout-btns">
+                  <button id="wb-callout-term" class="btn-chamfer btn-primary btn-sm" type="button">OPEN NATIVE TERMINAL</button>
+                  <button id="wb-callout-copy" class="btn-ghost" type="button">COPY CMD</button>
+                  <button id="wb-callout-close" class="btn-ghost" type="button" aria-label="Dismiss notice">×</button>
+                </div>
+              </div>
+              <div id="wb-actions-bar" class="wb-actions-bar chamfer-box">
+                <span class="wb-actions-label">REPO ACTIONS:</span>
+                <span id="wb-actions-list" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                  <span style="font-size:11px;color:var(--text-secondary);">Detecting runnable commands...</span>
+                </span>
+              </div>
               <div class="fm-drawer chamfer-box">
                 <div class="fm-bar">
                   <div class="fm-left">
@@ -1741,9 +1904,9 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
                     <span id="fm-cwd" class="fm-cwd">/</span>
                   </div>
                   <div class="fm-right">
-                    <button id="fm-debug-btn" class="btn-ghost" type="button" title="Dump server + client diagnostic trace into terminal">DEBUG</button>
-                    <button id="fm-brief-btn" class="btn-ghost" type="button" title="Inspect README & package metadata to extract repo brief">BRIEF</button>
                     <button id="fm-install-btn" class="btn-ghost" type="button" disabled>INSTALL DEPS</button>
+                    <button id="fm-brief-btn" class="btn-ghost" type="button" title="Inspect README & package metadata and refresh clickable Repo Actions">REPO ACTIONS</button>
+                    <button id="fm-debug-btn" class="btn-ghost" type="button" title="Dump server + client diagnostic trace into terminal">DEBUG</button>
                     <button id="fm-up-btn" class="btn-ghost" type="button" disabled>↑ UP</button>
                     <button id="fm-refresh-btn" class="btn-ghost" type="button" aria-label="Refresh file manager">↻</button>
                   </div>
@@ -1860,7 +2023,18 @@ const consoleEl = document.getElementById('console-well');
 const gcBtnEl = document.getElementById('gc-btn');
 
 const wbTargetTag = document.getElementById('wb-target-tag');
+const wbStatusBarEl = document.getElementById('wb-status-bar');
+const wbStatusTextEl = document.getElementById('wb-status-text');
+const wbStatusTimerEl = document.getElementById('wb-status-timer');
 const wbTermEl = document.getElementById('wb-terminal');
+const wbCalloutEl = document.getElementById('wb-callout');
+const wbCalloutMsgEl = document.getElementById('wb-callout-msg');
+const wbCalloutTermBtn = document.getElementById('wb-callout-term');
+const wbCalloutCopyBtn = document.getElementById('wb-callout-copy');
+const wbCalloutCloseBtn = document.getElementById('wb-callout-close');
+const wbActionsListEl = document.getElementById('wb-actions-list');
+let WB_TIMER_HANDLE = null;
+let WB_CALLOUT_CMD = '';
 const wbInputEl = document.getElementById('wb-input');
 const wbRunBtn = document.getElementById('wb-run-btn');
 const wbTermBtn = document.getElementById('wb-term-btn');
@@ -1978,10 +2152,83 @@ async function refreshTelemetry() {
   } catch (_) {}
 }
 
-async function runRepoBrief() {
+function isLongRunningServerCmd(cmd) {
+  return /\b(start|dev|serve|preview|watch|storybook|vite|uvicorn|flask\s+run|next\s+dev|nuxt\s+dev)\b/i.test(cmd || '');
+}
+
+function startOpStatus(label) {
+  if (WB_TIMER_HANDLE) clearInterval(WB_TIMER_HANDLE);
+  const started = Date.now();
+  wbStatusBarEl.className = 'wb-status-bar chamfer-box st-running';
+  wbStatusTextEl.textContent = `RUNNING · ${label}`;
+  wbStatusTimerEl.textContent = '0.0s';
+  WB_TIMER_HANDLE = setInterval(() => {
+    wbStatusTimerEl.textContent = ((Date.now() - started) / 1000).toFixed(1) + 's';
+  }, 100);
+}
+
+function finishOpStatus(kind, msg, durationMs) {
+  if (WB_TIMER_HANDLE) { clearInterval(WB_TIMER_HANDLE); WB_TIMER_HANDLE = null; }
+  const cls = kind === 'ok' ? 'st-ok' : (kind === 'warn' ? 'st-warn' : (kind === 'err' ? 'st-err' : ''));
+  wbStatusBarEl.className = 'wb-status-bar chamfer-box' + (cls ? ' ' + cls : '');
+  wbStatusTextEl.textContent = msg;
+  wbStatusTimerEl.textContent = durationMs !== undefined && durationMs !== null ? fmtDur(durationMs) : 'READY';
+}
+
+function showCallout(msg, cmd) {
+  WB_CALLOUT_CMD = cmd || '';
+  wbCalloutMsgEl.textContent = msg;
+  wbCalloutEl.classList.remove('hidden');
+}
+
+function hideCallout() {
+  wbCalloutEl.classList.add('hidden');
+}
+
+function renderRepoActionsBar(commands) {
+  wbActionsListEl.innerHTML = '';
+  const list = (commands || []).filter(Boolean);
+  if (!list.length) {
+    wbActionsListEl.innerHTML = '<span style="font-size:11px;color:var(--text-secondary);">No scripts detected — use the shell input below or OPEN TERMINAL.</span>';
+    return;
+  }
+  for (const cmd of list) {
+    const isSrv = isLongRunningServerCmd(cmd);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn-ghost action-chip' + (isSrv ? ' is-server' : '');
+    btn.title = isSrv
+      ? 'Long-running server command — best launched inside OPEN TERMINAL'
+      : 'Click to run this command inside the isolated sandbox';
+    btn.innerHTML = escHtml(cmd) + (isSrv ? '<span class="chip-tag">⚡ TERM</span>' : '');
+    btn.addEventListener('click', async () => {
+      wbInputEl.value = cmd;
+      if (isSrv) {
+        showCallout(
+          `"${cmd}" looks like a long-running server. Click OPEN NATIVE TERMINAL to launch an interactive sandbox shell, then paste and run it (or press RUN to test with a 60s timeout).`,
+          cmd
+        );
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(cmd);
+          }
+        } catch (_) {}
+        finishOpStatus('warn', `SERVER CMD SELECTED · "${cmd}" copied — use OPEN NATIVE TERMINAL`, null);
+      } else {
+        hideCallout();
+        await runWorkbenchCmd();
+      }
+    });
+    wbActionsListEl.appendChild(btn);
+  }
+}
+
+async function runRepoBrief(opts = {}) {
   if (!ACTIVE_SESSION) return;
+  const silent = Boolean(opts.silent);
   fmBriefBtn.disabled = true;
   fmBriefBtn.textContent = 'SCANNING...';
+  if (!silent) startOpStatus('Inspecting README & package metadata...');
   try {
     const res = await fetch('/api/try/brief', {
       method: 'POST',
@@ -1989,32 +2236,41 @@ async function runRepoBrief() {
       body: JSON.stringify({ session_id: ACTIVE_SESSION.session_id })
     });
     if (!res.ok) {
-      setTerminalOutput('[BRIEF ERROR]\n' + await res.text());
+      const err = await res.text();
+      if (!silent) {
+        finishOpStatus('err', `REPO ACTIONS FAILED · HTTP ${res.status}`, null);
+        setTerminalOutput('[REPO ACTIONS ERROR]\n' + err);
+      }
       return;
     }
     const b = await res.json();
-    const lines = [
-      `[REPO BRIEF] ${b.manifest_id}${b.ai_assisted ? ' (AI-ASSISTED: ' + (b.ai_provider || 'llm') + ')' : ' (DETERMINISTIC LOCAL)'}`,
-      `SUMMARY   : ${b.summary}`,
-      `STACK     : ${(b.detected_stack || []).join(', ') || 'unknown'}`,
-      `SOURCES   : ${(b.source_files || []).join(', ') || 'manifest metadata'}`,
-      `COMMANDS  : ${(b.suggested_commands || []).join('  |  ')}`,
-      `REPO URL  : ${b.repo_url}`
-    ];
-    setTerminalOutput(lines.join('\n'));
+    renderRepoActionsBar(b.suggested_commands || []);
+    if (!silent) {
+      const lines = [
+        `[REPO ACTIONS] ${b.manifest_id}${b.ai_assisted ? ' (AI-ASSISTED: ' + (b.ai_provider || 'llm') + ')' : ' (DETERMINISTIC LOCAL)'}`,
+        `SUMMARY   : ${b.summary}`,
+        `STACK     : ${(b.detected_stack || []).join(', ') || 'unknown'}`,
+        `SOURCES   : ${(b.source_files || []).join(', ') || 'manifest metadata'}`,
+        `COMMANDS  : ${(b.suggested_commands || []).join('  |  ')}  (clickable in REPO ACTIONS bar below)`,
+        `REPO URL  : ${b.repo_url}`
+      ];
+      setTerminalOutput(lines.join('\n'));
+      finishOpStatus('ok', `REPO ACTIONS READY · ${(b.suggested_commands || []).length} command(s) populated below`, null);
+    }
     if (b.suggested_commands && b.suggested_commands.length && b.suggested_commands[0] !== 'ls -la') {
       wbInputEl.value = b.suggested_commands[0];
     }
     await refreshTelemetry();
   } finally {
     fmBriefBtn.disabled = false;
-    fmBriefBtn.textContent = 'BRIEF';
+    fmBriefBtn.textContent = 'REPO ACTIONS';
   }
 }
 
 async function showWorkbenchMode(session, initialBanner) {
   ACTIVE_SESSION = session;
   FM_CWD = '';
+  hideCallout();
   preflightView.classList.add('hidden');
   workbenchView.classList.remove('hidden');
   document.getElementById('preflight-dock').classList.add('hidden');
@@ -2024,14 +2280,66 @@ async function showWorkbenchMode(session, initialBanner) {
   }
   await loadFileManager('');
   await refreshTelemetry();
+  finishOpStatus(
+    'idle',
+    FM_HAS_RECIPE
+      ? 'READY · Step 1: click INSTALL DEPS, then click any Repo Action below'
+      : 'READY · Click any Repo Action below or browse files in FILE MANAGER',
+    null
+  );
+  await runRepoBrief({ silent: true });
   wbInputEl.focus();
 }
 
+function renderAnsiHtml(rawText) {
+  const cleaned = String(rawText ?? '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '')
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+    .replace(/\x1b\[[0-9;?]*[A-LN-Za-ln-z]/g, '');
+  const sgrRe = /\x1b\[([0-9;]*)m/g;
+  const fgMap = {
+    30: 'ansi-black', 31: 'ansi-red', 32: 'ansi-green', 33: 'ansi-yellow',
+    34: 'ansi-blue', 35: 'ansi-magenta', 36: 'ansi-cyan', 37: 'ansi-white',
+    90: 'ansi-black', 91: 'ansi-red', 92: 'ansi-green', 93: 'ansi-yellow',
+    94: 'ansi-blue', 95: 'ansi-magenta', 96: 'ansi-cyan', 97: 'ansi-white'
+  };
+  const bgMap = {
+    41: 'ansi-bg-red', 42: 'ansi-bg-green', 43: 'ansi-bg-yellow', 46: 'ansi-bg-cyan'
+  };
+  let fg = '', bg = '', bold = false, dim = false;
+  let out = '';
+  let last = 0;
+  let m;
+  while ((m = sgrRe.exec(cleaned)) !== null) {
+    const chunk = cleaned.slice(last, m.index).replace(/\x1b/g, '');
+    if (chunk) {
+      const cls = [fg, bg, bold ? 'ansi-bold' : '', dim ? 'ansi-dim' : ''].filter(Boolean).join(' ');
+      out += cls ? `<span class="${cls}">${escHtml(chunk)}</span>` : escHtml(chunk);
+    }
+    const codes = (m[1] || '0').split(';').map(x => parseInt(x || '0', 10));
+    for (const c of codes) {
+      if (c === 0) { fg = ''; bg = ''; bold = false; dim = false; }
+      else if (c === 1) bold = true;
+      else if (c === 2) dim = true;
+      else if (c === 22) { bold = false; dim = false; }
+      else if (c === 39) fg = '';
+      else if (c === 49) bg = '';
+      else if (fgMap[c]) fg = fgMap[c];
+      else if (bgMap[c]) bg = bgMap[c];
+    }
+    last = sgrRe.lastIndex;
+  }
+  const tail = cleaned.slice(last).replace(/\x1b/g, '');
+  if (tail) {
+    const cls = [fg, bg, bold ? 'ansi-bold' : '', dim ? 'ansi-dim' : ''].filter(Boolean).join(' ');
+    out += cls ? `<span class="${cls}">${escHtml(tail)}</span>` : escHtml(tail);
+  }
+  return out;
+}
+
 function setTerminalOutput(text) {
-  wbTermEl.textContent = text + '\n';
-  const cursor = document.createElement('span');
-  cursor.className = 'wb-cursor';
-  wbTermEl.appendChild(cursor);
+  wbTermEl.innerHTML = renderAnsiHtml(text + '\n') + '<span class="wb-cursor"></span>';
   wbTermEl.scrollTop = wbTermEl.scrollHeight;
 }
 
@@ -2198,6 +2506,8 @@ async function runWorkbenchCmd() {
   const cmd = wbInputEl.value.trim();
   if (!cmd) return;
   wbRunBtn.disabled = true;
+  hideCallout();
+  startOpStatus(`Executing "${cmd}" inside isolated sandbox (60s limit)...`);
   setTerminalOutput(`/${FM_CWD} $ ${cmd}\n[executing inside isolated sandbox...]`);
   try {
     const res = await fetch('/api/try/exec', {
@@ -2208,6 +2518,7 @@ async function runWorkbenchCmd() {
     if (!res.ok) {
       const errText = await res.text();
       logClientDebug('RUN', false, `HTTP ${res.status}: ${errText}`);
+      finishOpStatus('err', `RUN ERROR · HTTP ${res.status}`, null);
       setTerminalOutput(`[RUN ERROR · HTTP ${res.status}]\n${errText}`);
     } else {
       const d = await res.json();
@@ -2223,8 +2534,23 @@ async function runWorkbenchCmd() {
         `[egress: ${(d.observed_egress_domains || []).join(', ') || 'none'} | violations: ${(d.egress_violations || []).length}]\n\n` +
         `${d.stdout}${d.stderr ? stderrHeader + d.stderr : ''}`
       );
+      if (d.timed_out) {
+        finishOpStatus('warn', `TIMEOUT · "${d.command}" stopped at ${fmtDur(d.duration_ms)} — use OPEN NATIVE TERMINAL for servers`, d.duration_ms);
+        showCallout(
+          `"${d.command}" timed out after ${fmtDur(d.duration_ms)} because it stays running as a server. Click OPEN NATIVE TERMINAL to run it interactively inside the isolated sandbox.`,
+          d.command
+        );
+      } else if (d.exit_code === 0) {
+        finishOpStatus('ok', `DONE · "${d.command}" succeeded (exit 0) — pick another Repo Action below`, d.duration_ms);
+      } else {
+        finishOpStatus('err', `FAILED · "${d.command}" exited ${d.exit_code} — inspect output or click DEBUG`, d.duration_ms);
+      }
       await loadFileManager(FM_CWD);
     }
+  } catch (e) {
+    logClientDebug('RUN', false, String(e));
+    finishOpStatus('err', 'RUN ERROR · network or server exception', null);
+    setTerminalOutput('[RUN ERROR]\n' + e);
   } finally {
     await refreshTelemetry();
     wbRunBtn.disabled = false;
@@ -2238,6 +2564,8 @@ fmInstallBtn.addEventListener('click', async () => {
   if (!ACTIVE_SESSION || !FM_HAS_RECIPE) return;
   fmInstallBtn.disabled = true;
   fmInstallBtn.textContent = 'INSTALLING...';
+  hideCallout();
+  startOpStatus('Installing dependencies inside isolated sandbox + proxy...');
   setTerminalOutput('[INSTALL DEPS] Running detected recipe inside isolated sandbox + proxy...');
   try {
     const res = await fetch('/api/try/install', {
@@ -2248,6 +2576,7 @@ fmInstallBtn.addEventListener('click', async () => {
     if (!res.ok) {
       const errText = await res.text();
       logClientDebug('INSTALL DEPS', false, `HTTP ${res.status}: ${errText}`);
+      finishOpStatus('err', `INSTALL DEPS ERROR · HTTP ${res.status}`, null);
       setTerminalOutput(`[INSTALL DEPS ERROR · HTTP ${res.status}]\n${errText}`);
     } else {
       const d = await res.json();
@@ -2263,10 +2592,18 @@ fmInstallBtn.addEventListener('click', async () => {
         `[egress: ${(d.observed_egress_domains || []).join(', ') || 'none'} | violations: ${(d.egress_violations || []).length}]\n\n` +
         `${d.stdout}${d.stderr ? stderrHeader + d.stderr : ''}`
       );
+      if (d.timed_out) {
+        finishOpStatus('warn', `INSTALL DEPS TIMEOUT (${fmtDur(d.duration_ms)}) — use OPEN NATIVE TERMINAL`, d.duration_ms);
+      } else if (d.exit_code === 0) {
+        finishOpStatus('ok', 'DEPENDENCIES INSTALLED · Click any Repo Action below to run tests or builds', d.duration_ms);
+      } else {
+        finishOpStatus('err', `INSTALL DEPS FAILED (exit ${d.exit_code}) — inspect output or click DEBUG`, d.duration_ms);
+      }
       await loadFileManager(FM_CWD);
     }
   } catch (e) {
     logClientDebug('INSTALL DEPS', false, String(e));
+    finishOpStatus('err', 'INSTALL DEPS ERROR · network or server exception', null);
     setTerminalOutput('[INSTALL DEPS ERROR]\n' + e);
   } finally {
     await refreshTelemetry();
@@ -2317,7 +2654,19 @@ async function dumpDebugTrace() {
 }
 
 fmDebugBtn.addEventListener('click', dumpDebugTrace);
-fmBriefBtn.addEventListener('click', runRepoBrief);
+fmBriefBtn.addEventListener('click', () => runRepoBrief({ silent: false }));
+wbCalloutTermBtn.addEventListener('click', () => wbTermBtn.click());
+wbCalloutCopyBtn.addEventListener('click', async () => {
+  if (!WB_CALLOUT_CMD) return;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(WB_CALLOUT_CMD);
+      wbCalloutCopyBtn.textContent = 'COPIED';
+      setTimeout(() => { wbCalloutCopyBtn.textContent = 'COPY CMD'; }, 1500);
+    }
+  } catch (_) {}
+});
+wbCalloutCloseBtn.addEventListener('click', hideCallout);
 fmRefreshBtn.addEventListener('click', async () => { await loadFileManager(FM_CWD); await refreshTelemetry(); });
 fmSortNameBtn.addEventListener('click', () => {
   FM_SORT = 'name';
