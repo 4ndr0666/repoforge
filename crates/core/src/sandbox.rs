@@ -77,7 +77,7 @@ impl SandboxRun {
                     }
                 }
                 if journal.sandbox_root.exists() {
-                    fs::remove_dir_all(&journal.sandbox_root)?;
+                    remove_dir_all_force(&journal.sandbox_root)?;
                     report.dirs_removed += 1;
                 }
             }
@@ -226,7 +226,7 @@ impl SandboxRun {
             let _ = terminate_pid(*pid);
         }
         if self.paths.root.exists() {
-            fs::remove_dir_all(&self.paths.root)?;
+            remove_dir_all_force(&self.paths.root)?;
         }
         if self.paths.root.exists() {
             return Err(SandboxError::ResidualDirectory(self.paths.root.clone()));
@@ -243,6 +243,55 @@ impl Drop for SandboxRun {
         if !self.torn_down {
             let _ = self.teardown_inner();
             self.torn_down = true;
+        }
+    }
+}
+
+fn remove_dir_all_force(path: &Path) -> Result<(), std::io::Error> {
+    if !path.exists() {
+        return Ok(());
+    }
+    if fs::remove_dir_all(path).is_ok() {
+        return Ok(());
+    }
+    relax_permissions_recursive(path);
+    fs::remove_dir_all(path)
+}
+
+fn relax_permissions_recursive(path: &Path) {
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = meta.permissions();
+            let mode = perms.mode();
+            let target = if meta.is_dir() {
+                mode | 0o700
+            } else {
+                mode | 0o600
+            };
+            if target != mode {
+                perms.set_mode(target);
+                let _ = fs::set_permissions(path, perms);
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let mut perms = meta.permissions();
+            if perms.readonly() {
+                perms.set_readonly(false);
+                let _ = fs::set_permissions(path, perms);
+            }
+        }
+        if meta.is_dir() {
+            if let Ok(entries) = fs::read_dir(path) {
+                for entry in entries.flatten() {
+                    relax_permissions_recursive(&entry.path());
+                }
+            }
         }
     }
 }
@@ -352,5 +401,31 @@ mod tests {
 
         let clean = run2.teardown().expect("run2 teardown");
         assert!(clean, "teardown must leave zero residual dirs or journals");
+    }
+
+    #[test]
+    fn sandbox_teardown_removes_readonly_files_cleanly() {
+        let state_tmp = tempdir().expect("temp state dir");
+        let run = SandboxRun::create(state_tmp.path(), "test/readonly-fixture").expect("create");
+        let ro_dir = run.paths.work_dir.join(".git").join("objects").join("pack");
+        fs::create_dir_all(&ro_dir).expect("create pack dir");
+        let ro_file = ro_dir.join("pack-deadbeef.idx");
+        fs::write(&ro_file, b"readonly-pack-bytes").expect("write pack file");
+
+        let mut file_perms = fs::metadata(&ro_file).unwrap().permissions();
+        file_perms.set_readonly(true);
+        fs::set_permissions(&ro_file, file_perms).expect("set file readonly");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o555))
+                .expect("set dir readonly");
+        }
+
+        let clean = run
+            .teardown()
+            .expect("teardown must relax readonly permissions and clean up");
+        assert!(clean, "teardown_diff_clean must be true for readonly trees");
     }
 }

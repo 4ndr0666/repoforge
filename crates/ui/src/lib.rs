@@ -1599,6 +1599,7 @@ let FM_CWD = '';
 let FM_PARENT = null;
 let FM_ENTRIES = [];
 let FM_SORT = 'name';
+let FM_HAS_RECIPE = false;
 
 function escHtml(v) {
   return String(v ?? '')
@@ -1706,7 +1707,8 @@ async function loadFileManager(relPath) {
   FM_ENTRIES = data.entries || [];
   fmCwdEl.textContent = '/' + FM_CWD;
   fmUpBtn.disabled = FM_PARENT === null || FM_PARENT === undefined;
-  if (data.detected_recipe) {
+  FM_HAS_RECIPE = Boolean(data.detected_recipe);
+  if (FM_HAS_RECIPE) {
     fmInstallBtn.disabled = false;
     fmInstallBtn.classList.add('recipe-ready');
     fmInstallBtn.textContent = 'INSTALL DEPS';
@@ -1880,6 +1882,13 @@ runBtnEl.addEventListener('click', async () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ manifest_id: targetId })
     });
+    if (!res.ok) {
+      const errMsg = await res.text();
+      consoleEl.className = 'console-well chamfer-box FAIL_PREFLIGHT';
+      consoleEl.textContent = `[VERIFY ERROR] HTTP ${res.status}
+${errMsg}`;
+      return;
+    }
     const d = await res.json();
     const r = d.rubric || {};
     consoleEl.className = 'console-well chamfer-box ' + (d.verdict || '');
@@ -1914,7 +1923,8 @@ tryBtnEl.addEventListener('click', async () => {
     if (!res.ok) {
       const msg = await res.text();
       consoleEl.className = 'console-well chamfer-box FAIL_PREFLIGHT';
-      consoleEl.textContent = msg;
+      consoleEl.textContent = `[TRY BLOCKED] ${targetId} (HTTP ${res.status})
+${msg}`;
     } else {
       const info = await res.json();
       await refreshSessions();
@@ -1983,8 +1993,9 @@ wbRunBtn.addEventListener('click', runWorkbenchCmd);
 wbInputEl.addEventListener('keydown', e => { if (e.key === 'Enter') runWorkbenchCmd(); });
 
 fmInstallBtn.addEventListener('click', async () => {
-  if (!ACTIVE_SESSION) return;
+  if (!ACTIVE_SESSION || !FM_HAS_RECIPE) return;
   fmInstallBtn.disabled = true;
+  fmInstallBtn.textContent = 'INSTALLING...';
   setTerminalOutput('[INSTALL DEPS] Running detected recipe inside isolated sandbox + proxy...');
   try {
     const res = await fetch('/api/try/install', {
@@ -2003,9 +2014,12 @@ fmInstallBtn.addEventListener('click', async () => {
       );
       await loadFileManager(FM_CWD);
     }
+  } catch (e) {
+    setTerminalOutput('[INSTALL DEPS ERROR]\n' + e);
   } finally {
     await refreshTelemetry();
-    fmInstallBtn.disabled = false;
+    fmInstallBtn.disabled = !FM_HAS_RECIPE;
+    fmInstallBtn.textContent = FM_HAS_RECIPE ? 'INSTALL DEPS' : 'NO RECIPE';
   }
 });
 fmUpBtn.addEventListener('click', () => {
@@ -2043,11 +2057,32 @@ wbTermBtn.addEventListener('click', async () => {
 
 wbCopyBtn.addEventListener('click', async () => {
   if (!ACTIVE_SESSION) return;
+  const cmdText = ACTIVE_SESSION.isolated_shell_cmd || '';
+  let copied = false;
   try {
-    await navigator.clipboard.writeText(ACTIVE_SESSION.isolated_shell_cmd);
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(cmdText);
+      copied = true;
+    }
+  } catch (_) {}
+  if (!copied) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = cmdText;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      copied = document.execCommand('copy');
+      document.body.removeChild(ta);
+    } catch (_) {}
+  }
+  if (copied) {
     wbCopyBtn.textContent = 'COPIED';
     setTimeout(() => { wbCopyBtn.textContent = 'COPY SHELL CMD'; }, 1500);
-  } catch (e) {}
+  } else {
+    setTerminalOutput(`[ISOLATED SHELL CMD — COPY MANUALLY]\n${cmdText}`);
+  }
 });
 
 wbDestroyBtn.addEventListener('click', async () => {
@@ -2060,6 +2095,18 @@ wbDestroyBtn.addEventListener('click', async () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ session_id: sid })
     });
+    if (res.status === 404) {
+      ACTIVE_SESSION = null;
+      await refreshSessions();
+      showPreflightMode();
+      consoleEl.className = 'console-well chamfer-box';
+      consoleEl.textContent = `[SESSION ALREADY CLOSED]\nSession ${sid} was no longer active on the server.`;
+      return;
+    }
+    if (!res.ok) {
+      setTerminalOutput(`[DESTROY ERROR] HTTP ${res.status}\n` + await res.text());
+      return;
+    }
     const rep = await res.json();
     ACTIVE_SESSION = null;
     await refreshSessions();
@@ -2070,6 +2117,8 @@ wbDestroyBtn.addEventListener('click', async () => {
       `TEARDOWN CLEAN  : ${rep.teardown_diff_clean}\n` +
       `OBSERVED EGRESS : ${(rep.observed_egress_domains || []).join(', ') || 'none'}\n` +
       `VIOLATIONS      : ${(rep.egress_violations || []).join(', ') || 'none'}`;
+  } catch (e) {
+    setTerminalOutput('[DESTROY ERROR]\n' + e);
   } finally {
     wbDestroyBtn.disabled = false;
   }
@@ -2082,16 +2131,34 @@ resumeWbBtn.addEventListener('click', () => {
 });
 
 async function refreshSessions() {
-  SESSIONS = await fetch('/api/sessions').then(r => r.json());
-  sessionCountEl.textContent = String(SESSIONS.length);
-  renderGrid();
+  try {
+    const r = await fetch('/api/sessions');
+    if (!r.ok) {
+      consoleEl.className = 'console-well chamfer-box FAIL_PREFLIGHT';
+      consoleEl.textContent = `[SESSIONS ERROR] HTTP ${r.status}\n` + await r.text();
+      return;
+    }
+    SESSIONS = await r.json();
+    sessionCountEl.textContent = String(SESSIONS.length);
+    renderGrid();
+  } catch (e) {
+    consoleEl.className = 'console-well chamfer-box FAIL_INSTALL';
+    consoleEl.textContent = '[SESSIONS ERROR] ' + e;
+  }
 }
 
 gcBtnEl.addEventListener('click', async () => {
   gcBtnEl.disabled = true;
   try {
     const res = await fetch('/api/gc', { method: 'POST' });
+    if (!res.ok) {
+      showPreflightMode();
+      consoleEl.className = 'console-well chamfer-box FAIL_TEARDOWN';
+      consoleEl.textContent = `[GC ORPHANS ERROR] HTTP ${res.status}\n` + await res.text();
+      return;
+    }
     const data = await res.json();
+    await refreshSessions();
     showPreflightMode();
     consoleEl.className = 'console-well chamfer-box PASS';
     consoleEl.textContent =
@@ -2099,18 +2166,31 @@ gcBtnEl.addEventListener('click', async () => {
       `Journals swept  : ${data.journals_swept}\n` +
       `PIDs terminated : ${data.pids_terminated}\n` +
       `Dirs removed    : ${data.dirs_removed}`;
+  } catch (e) {
+    showPreflightMode();
+    consoleEl.className = 'console-well chamfer-box FAIL_TEARDOWN';
+    consoleEl.textContent = '[GC ORPHANS ERROR] ' + e;
   } finally { gcBtnEl.disabled = false; }
 });
 
 async function init() {
-  const [manifests, ackRes] = await Promise.all([
-    fetch('/api/manifests').then(r => r.json()),
-    fetch('/api/acknowledgements').then(r => r.json()),
-  ]);
-  MANIFESTS = manifests;
-  ACKS = new Set(ackRes.acknowledged || []);
-  countEl.textContent = String(MANIFESTS.length);
-  await refreshSessions();
+  try {
+    const [mRes, aRes] = await Promise.all([
+      fetch('/api/manifests'),
+      fetch('/api/acknowledgements'),
+    ]);
+    if (!mRes.ok || !aRes.ok) {
+      throw new Error(`HTTP ${mRes.status}/${aRes.status}`);
+    }
+    const [manifests, ackRes] = await Promise.all([mRes.json(), aRes.json()]);
+    MANIFESTS = manifests;
+    ACKS = new Set(ackRes.acknowledged || []);
+    countEl.textContent = String(MANIFESTS.length);
+    await refreshSessions();
+  } catch (e) {
+    consoleEl.className = 'console-well chamfer-box FAIL_INSTALL';
+    consoleEl.textContent = '[BACKEND INIT ERROR] Failed to load manifests from 127.0.0.1: ' + e;
+  }
 }
 init();
 </script>
