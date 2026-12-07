@@ -45,12 +45,20 @@ pub struct DebugEvent {
 }
 
 #[derive(Clone)]
+pub struct TelemetryHandle {
+    pub manifest_id: String,
+    pub budget_cap_usd: f64,
+    pub telemetry: Arc<Mutex<repoforge_core::proxy::ProxyTelemetry>>,
+}
+
+#[derive(Clone)]
 pub struct UiState {
     pub manifests: Arc<Vec<LoadedManifest>>,
     pub state_dir: PathBuf,
     pub ack_file: PathBuf,
     pub acks: Arc<Mutex<BTreeSet<String>>>,
     pub sessions: Arc<tokio::sync::Mutex<BTreeMap<String, LiveTrySession>>>,
+    pub telemetry_handles: Arc<Mutex<BTreeMap<String, TelemetryHandle>>>,
     pub debug_events: Arc<Mutex<VecDeque<DebugEvent>>>,
 }
 
@@ -99,6 +107,13 @@ pub struct ListDirRequest {
 pub struct ReadFileResponse {
     pub path: String,
     pub content: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct OpenTerminalRequest {
+    pub session_id: String,
+    #[serde(default)]
+    pub command: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -166,6 +181,7 @@ impl UiState {
             ack_file,
             acks: Arc::new(Mutex::new(existing)),
             sessions: Arc::new(tokio::sync::Mutex::new(BTreeMap::new())),
+            telemetry_handles: Arc::new(Mutex::new(BTreeMap::new())),
             debug_events: Arc::new(Mutex::new(VecDeque::with_capacity(100))),
         }
     }
@@ -383,6 +399,16 @@ async fn post_try_start(
             info.detected_recipe.as_deref().unwrap_or("none")
         ),
     );
+    let tel_handle = TelemetryHandle {
+        manifest_id: info.manifest_id.clone(),
+        budget_cap_usd: info.budget_cap_usd,
+        telemetry: session.telemetry_handle(),
+    };
+    state
+        .telemetry_handles
+        .lock()
+        .expect("telemetry_handles lock")
+        .insert(info.session_id.clone(), tel_handle);
     state
         .sessions
         .lock()
@@ -539,24 +565,34 @@ async fn post_try_telemetry(
     State(state): State<UiState>,
     Json(req): Json<SessionIdRequest>,
 ) -> Result<Json<TelemetryResponse>, (StatusCode, String)> {
-    let sessions = state.sessions.lock().await;
-    let session = sessions.get(&req.session_id).ok_or_else(|| {
+    let handle = {
+        let handles = state
+            .telemetry_handles
+            .lock()
+            .expect("telemetry_handles lock");
+        handles.get(&req.session_id).cloned()
+    }
+    .ok_or_else(|| {
         (
             StatusCode::NOT_FOUND,
             format!("unknown session {}", req.session_id),
         )
     })?;
-    let snap = session.telemetry();
+    let snap = handle
+        .telemetry
+        .lock()
+        .expect("proxy telemetry lock")
+        .clone();
     let declared = state
         .manifests
         .iter()
-        .find(|m| m.manifest.id == session.info.manifest_id)
+        .find(|m| m.manifest.id == handle.manifest_id)
         .map(|m| m.manifest.declared_egress_domains.clone())
         .unwrap_or_default();
     Ok(Json(TelemetryResponse {
-        session_id: session.info.session_id.clone(),
-        manifest_id: session.info.manifest_id.clone(),
-        budget_cap_usd: session.info.budget_cap_usd,
+        session_id: req.session_id,
+        manifest_id: handle.manifest_id,
+        budget_cap_usd: handle.budget_cap_usd,
         declared_egress_domains: declared,
         observed_domains: snap.observed_domains.into_iter().collect(),
         egress_violations: snap.egress_violations,
@@ -610,25 +646,64 @@ async fn post_try_brief(
 
 async fn post_try_open_terminal(
     State(state): State<UiState>,
-    Json(req): Json<StopSessionRequest>,
+    Json(req): Json<OpenTerminalRequest>,
 ) -> Result<Json<TerminalLaunchResponse>, (StatusCode, String)> {
+    let started = std::time::Instant::now();
     let guard = state.sessions.lock().await;
     let Some(session) = guard.get(&req.session_id) else {
-        return Err((
+        let msg = format!("session '{}' not found", req.session_id);
+        state.record_debug(
+            "POST /api/try/open-terminal",
+            Some(req.session_id),
+            false,
             StatusCode::NOT_FOUND,
-            format!("session '{}' not found", req.session_id),
-        ));
+            started.elapsed().as_millis() as u64,
+            None,
+            msg.clone(),
+        );
+        return Err((StatusCode::NOT_FOUND, msg));
     };
-    let message = session
-        .launch_desktop_terminal()
-        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-    Ok(Json(TerminalLaunchResponse { message }))
+    match session.launch_desktop_terminal(req.command.as_deref()) {
+        Ok(message) => {
+            state.record_debug(
+                "POST /api/try/open-terminal",
+                Some(req.session_id),
+                true,
+                StatusCode::OK,
+                started.elapsed().as_millis() as u64,
+                Some(0),
+                format!(
+                    "{} cmd={}",
+                    message,
+                    req.command.as_deref().unwrap_or("(interactive)")
+                ),
+            );
+            Ok(Json(TerminalLaunchResponse { message }))
+        }
+        Err(e) => {
+            state.record_debug(
+                "POST /api/try/open-terminal",
+                Some(req.session_id),
+                false,
+                StatusCode::BAD_REQUEST,
+                started.elapsed().as_millis() as u64,
+                None,
+                e.clone(),
+            );
+            Err((StatusCode::BAD_REQUEST, e))
+        }
+    }
 }
 
 async fn post_try_stop(
     State(state): State<UiState>,
     Json(req): Json<StopSessionRequest>,
 ) -> Result<Json<DestroyReport>, (StatusCode, String)> {
+    state
+        .telemetry_handles
+        .lock()
+        .expect("telemetry_handles lock")
+        .remove(&req.session_id);
     let session = state.sessions.lock().await.remove(&req.session_id);
     let Some(live) = session else {
         return Err((
@@ -1884,6 +1959,7 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
               <div id="wb-callout" class="wb-callout chamfer-box hidden">
                 <div id="wb-callout-msg" class="wb-callout-msg"></div>
                 <div class="wb-callout-btns">
+                  <button id="wb-callout-install" class="btn-chamfer btn-primary btn-sm hidden" type="button">INSTALL DEPS NOW</button>
                   <button id="wb-callout-term" class="btn-chamfer btn-primary btn-sm" type="button">OPEN NATIVE TERMINAL</button>
                   <button id="wb-callout-copy" class="btn-ghost" type="button">COPY CMD</button>
                   <button id="wb-callout-close" class="btn-ghost" type="button" aria-label="Dismiss notice">×</button>
@@ -1972,6 +2048,7 @@ let FM_PARENT = null;
 let FM_ENTRIES = [];
 let FM_SORT = 'name';
 let FM_HAS_RECIPE = false;
+let FM_DEPS_INSTALLED = true;
 const CLIENT_DEBUG_LOG = [];
 
 function logClientDebug(action, ok, detail) {
@@ -2029,12 +2106,15 @@ const wbStatusTimerEl = document.getElementById('wb-status-timer');
 const wbTermEl = document.getElementById('wb-terminal');
 const wbCalloutEl = document.getElementById('wb-callout');
 const wbCalloutMsgEl = document.getElementById('wb-callout-msg');
+const wbCalloutInstallBtn = document.getElementById('wb-callout-install');
 const wbCalloutTermBtn = document.getElementById('wb-callout-term');
 const wbCalloutCopyBtn = document.getElementById('wb-callout-copy');
 const wbCalloutCloseBtn = document.getElementById('wb-callout-close');
 const wbActionsListEl = document.getElementById('wb-actions-list');
 let WB_TIMER_HANDLE = null;
+let WB_TEL_POLL_HANDLE = null;
 let WB_CALLOUT_CMD = '';
+let WB_PENDING_AFTER_INSTALL = null;
 const wbInputEl = document.getElementById('wb-input');
 const wbRunBtn = document.getElementById('wb-run-btn');
 const wbTermBtn = document.getElementById('wb-term-btn');
@@ -2115,11 +2195,18 @@ async function loadFileManager(relPath) {
   fmCwdEl.textContent = '/' + FM_CWD;
   fmUpBtn.disabled = FM_PARENT === null || FM_PARENT === undefined;
   FM_HAS_RECIPE = Boolean(data.detected_recipe);
+  FM_DEPS_INSTALLED = data.deps_installed !== false;
   if (FM_HAS_RECIPE) {
     fmInstallBtn.disabled = false;
-    fmInstallBtn.classList.add('recipe-ready');
-    fmInstallBtn.textContent = 'INSTALL DEPS';
-    fmInstallBtn.title = data.detected_recipe;
+    if (FM_DEPS_INSTALLED) {
+      fmInstallBtn.classList.remove('recipe-ready');
+      fmInstallBtn.textContent = '✓ DEPS READY';
+      fmInstallBtn.title = data.detected_recipe + ' (installed — click to re-run)';
+    } else {
+      fmInstallBtn.classList.add('recipe-ready');
+      fmInstallBtn.textContent = 'INSTALL DEPS';
+      fmInstallBtn.title = 'REQUIRED FIRST: ' + data.detected_recipe;
+    }
   } else {
     fmInstallBtn.disabled = true;
     fmInstallBtn.classList.remove('recipe-ready');
@@ -2158,6 +2245,7 @@ function isLongRunningServerCmd(cmd) {
 
 function startOpStatus(label) {
   if (WB_TIMER_HANDLE) clearInterval(WB_TIMER_HANDLE);
+  if (WB_TEL_POLL_HANDLE) clearInterval(WB_TEL_POLL_HANDLE);
   const started = Date.now();
   wbStatusBarEl.className = 'wb-status-bar chamfer-box st-running';
   wbStatusTextEl.textContent = `RUNNING · ${label}`;
@@ -2165,23 +2253,31 @@ function startOpStatus(label) {
   WB_TIMER_HANDLE = setInterval(() => {
     wbStatusTimerEl.textContent = ((Date.now() - started) / 1000).toFixed(1) + 's';
   }, 100);
+  WB_TEL_POLL_HANDLE = setInterval(() => { refreshTelemetry(); }, 2000);
 }
 
 function finishOpStatus(kind, msg, durationMs) {
   if (WB_TIMER_HANDLE) { clearInterval(WB_TIMER_HANDLE); WB_TIMER_HANDLE = null; }
+  if (WB_TEL_POLL_HANDLE) { clearInterval(WB_TEL_POLL_HANDLE); WB_TEL_POLL_HANDLE = null; }
   const cls = kind === 'ok' ? 'st-ok' : (kind === 'warn' ? 'st-warn' : (kind === 'err' ? 'st-err' : ''));
   wbStatusBarEl.className = 'wb-status-bar chamfer-box' + (cls ? ' ' + cls : '');
   wbStatusTextEl.textContent = msg;
   wbStatusTimerEl.textContent = durationMs !== undefined && durationMs !== null ? fmtDur(durationMs) : 'READY';
 }
 
-function showCallout(msg, cmd) {
+function showCallout(msg, cmd, mode = 'server') {
   WB_CALLOUT_CMD = cmd || '';
   wbCalloutMsgEl.textContent = msg;
+  const isDeps = mode === 'deps';
+  wbCalloutInstallBtn.classList.toggle('hidden', !isDeps);
+  wbCalloutInstallBtn.textContent = WB_PENDING_AFTER_INSTALL ? 'INSTALL DEPS & RUN' : 'INSTALL DEPS NOW';
+  wbCalloutTermBtn.classList.toggle('hidden', isDeps);
+  wbCalloutCopyBtn.classList.toggle('hidden', isDeps || !WB_CALLOUT_CMD);
   wbCalloutEl.classList.remove('hidden');
 }
 
 function hideCallout() {
+  WB_PENDING_AFTER_INSTALL = null;
   wbCalloutEl.classList.add('hidden');
 }
 
@@ -2203,17 +2299,23 @@ function renderRepoActionsBar(commands) {
     btn.innerHTML = escHtml(cmd) + (isSrv ? '<span class="chip-tag">⚡ TERM</span>' : '');
     btn.addEventListener('click', async () => {
       wbInputEl.value = cmd;
+      if (FM_HAS_RECIPE && !FM_DEPS_INSTALLED) {
+        WB_PENDING_AFTER_INSTALL = { cmd, isSrv };
+        showCallout(
+          `DEPENDENCY GUARD: Dependencies are not installed yet. Click INSTALL DEPS & RUN to install packages first, then automatically ${isSrv ? 'launch "' + cmd + '" in a native terminal' : 'run "' + cmd + '"'}.`,
+          cmd,
+          'deps'
+        );
+        finishOpStatus('warn', `STEP 1 REQUIRED · Install dependencies before running "${cmd}"`, null);
+        return;
+      }
       if (isSrv) {
         showCallout(
-          `"${cmd}" looks like a long-running server. Click OPEN NATIVE TERMINAL to launch an interactive sandbox shell, then paste and run it (or press RUN to test with a 60s timeout).`,
-          cmd
+          `"${cmd}" is a long-running server. Click OPEN NATIVE TERMINAL to launch an isolated sandbox shell and execute "${cmd}" automatically.`,
+          cmd,
+          'server'
         );
-        try {
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            await navigator.clipboard.writeText(cmd);
-          }
-        } catch (_) {}
-        finishOpStatus('warn', `SERVER CMD SELECTED · "${cmd}" copied — use OPEN NATIVE TERMINAL`, null);
+        finishOpStatus('warn', `SERVER CMD READY · Click OPEN NATIVE TERMINAL to launch "${cmd}"`, null);
       } else {
         hideCallout();
         await runWorkbenchCmd();
@@ -2280,13 +2382,16 @@ async function showWorkbenchMode(session, initialBanner) {
   }
   await loadFileManager('');
   await refreshTelemetry();
-  finishOpStatus(
-    'idle',
-    FM_HAS_RECIPE
-      ? 'READY · Step 1: click INSTALL DEPS, then click any Repo Action below'
-      : 'READY · Click any Repo Action below or browse files in FILE MANAGER',
-    null
-  );
+  if (FM_HAS_RECIPE && !FM_DEPS_INSTALLED) {
+    finishOpStatus('warn', 'STEP 1 REQUIRED · Click INSTALL DEPS before running scripts or opening a terminal', null);
+    showCallout(
+      `STEP 1: Dependencies are not installed yet (${fmInstallBtn.title.replace(/^REQUIRED FIRST: /, '')}). Click INSTALL DEPS NOW before running Repo Actions.`,
+      '',
+      'deps'
+    );
+  } else {
+    finishOpStatus('idle', 'READY · Click any Repo Action below or browse files in FILE MANAGER', null);
+  }
   await runRepoBrief({ silent: true });
   wbInputEl.focus();
 }
@@ -2560,13 +2665,14 @@ async function runWorkbenchCmd() {
 wbRunBtn.addEventListener('click', runWorkbenchCmd);
 wbInputEl.addEventListener('keydown', e => { if (e.key === 'Enter') runWorkbenchCmd(); });
 
-fmInstallBtn.addEventListener('click', async () => {
+async function runInstallDeps(pendingAfter = null) {
   if (!ACTIVE_SESSION || !FM_HAS_RECIPE) return;
   fmInstallBtn.disabled = true;
   fmInstallBtn.textContent = 'INSTALLING...';
   hideCallout();
-  startOpStatus('Installing dependencies inside isolated sandbox + proxy...');
-  setTerminalOutput('[INSTALL DEPS] Running detected recipe inside isolated sandbox + proxy...');
+  startOpStatus('Installing dependencies inside isolated sandbox (live proxy REQ counter updating above)...');
+  setTerminalOutput('[INSTALL DEPS] Installing packages inside isolated sandbox + proxy (this can take 30–90s for large repos; watch REQ counter above)...');
+  let installedOk = false;
   try {
     const res = await fetch('/api/try/install', {
       method: 'POST',
@@ -2586,7 +2692,8 @@ fmInstallBtn.addEventListener('click', async () => {
       const stderrHeader = d.exit_code === 0 && !d.timed_out
         ? '\n[stderr / warnings (exit 0 — install succeeded)]\n'
         : '\n[stderr]\n';
-      logClientDebug('INSTALL DEPS', d.exit_code === 0 && !d.timed_out, `${d.command} -> ${statusTag}`);
+      installedOk = d.exit_code === 0 && !d.timed_out;
+      logClientDebug('INSTALL DEPS', installedOk, `${d.command} -> ${statusTag}`);
       setTerminalOutput(
         `[INSTALL DEPS: ${statusTag}] $ ${d.command}\n` +
         `[egress: ${(d.observed_egress_domains || []).join(', ') || 'none'} | violations: ${(d.egress_violations || []).length}]\n\n` +
@@ -2594,7 +2701,7 @@ fmInstallBtn.addEventListener('click', async () => {
       );
       if (d.timed_out) {
         finishOpStatus('warn', `INSTALL DEPS TIMEOUT (${fmtDur(d.duration_ms)}) — use OPEN NATIVE TERMINAL`, d.duration_ms);
-      } else if (d.exit_code === 0) {
+      } else if (installedOk) {
         finishOpStatus('ok', 'DEPENDENCIES INSTALLED · Click any Repo Action below to run tests or builds', d.duration_ms);
       } else {
         finishOpStatus('err', `INSTALL DEPS FAILED (exit ${d.exit_code}) — inspect output or click DEBUG`, d.duration_ms);
@@ -2608,9 +2715,19 @@ fmInstallBtn.addEventListener('click', async () => {
   } finally {
     await refreshTelemetry();
     fmInstallBtn.disabled = !FM_HAS_RECIPE;
-    fmInstallBtn.textContent = FM_HAS_RECIPE ? 'INSTALL DEPS' : 'NO RECIPE';
+    fmInstallBtn.textContent = FM_HAS_RECIPE ? (FM_DEPS_INSTALLED ? '✓ DEPS READY' : 'INSTALL DEPS') : 'NO RECIPE';
   }
-});
+  if (installedOk && pendingAfter && pendingAfter.cmd) {
+    wbInputEl.value = pendingAfter.cmd;
+    if (pendingAfter.isSrv) {
+      await openNativeTerminal(pendingAfter.cmd);
+    } else {
+      await runWorkbenchCmd();
+    }
+  }
+}
+
+fmInstallBtn.addEventListener('click', () => runInstallDeps(null));
 fmUpBtn.addEventListener('click', () => {
   if (FM_PARENT !== null && FM_PARENT !== undefined) loadFileManager(FM_PARENT);
 });
@@ -2655,7 +2772,11 @@ async function dumpDebugTrace() {
 
 fmDebugBtn.addEventListener('click', dumpDebugTrace);
 fmBriefBtn.addEventListener('click', () => runRepoBrief({ silent: false }));
-wbCalloutTermBtn.addEventListener('click', () => wbTermBtn.click());
+wbCalloutInstallBtn.addEventListener('click', async () => {
+  const pending = WB_PENDING_AFTER_INSTALL;
+  await runInstallDeps(pending);
+});
+wbCalloutTermBtn.addEventListener('click', () => openNativeTerminal(WB_CALLOUT_CMD || null));
 wbCalloutCopyBtn.addEventListener('click', async () => {
   if (!WB_CALLOUT_CMD) return;
   try {
@@ -2681,20 +2802,29 @@ fmSortSizeBtn.addEventListener('click', () => {
   renderFileTable();
 });
 
-wbTermBtn.addEventListener('click', async () => {
+async function openNativeTerminal(initialCmd = null) {
   if (!ACTIVE_SESSION) return;
+  const payload = { session_id: ACTIVE_SESSION.session_id };
+  if (initialCmd && initialCmd.trim()) payload.command = initialCmd.trim();
   const res = await fetch('/api/try/open-terminal', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ session_id: ACTIVE_SESSION.session_id })
+    body: JSON.stringify(payload)
   });
   if (!res.ok) {
-    setTerminalOutput('[DESKTOP TERMINAL]\n' + await res.text());
+    const err = await res.text();
+    logClientDebug('OPEN TERMINAL', false, `HTTP ${res.status}: ${err}`);
+    finishOpStatus('err', `TERMINAL LAUNCH FAILED · HTTP ${res.status}`, null);
+    setTerminalOutput('[DESKTOP TERMINAL]\n' + err);
   } else {
     const d = await res.json();
-    setTerminalOutput(`[DESKTOP TERMINAL] ${d.message}`);
+    logClientDebug('OPEN TERMINAL', true, `${d.message}${payload.command ? ' :: ' + payload.command : ''}`);
+    finishOpStatus('ok', d.message + (payload.command ? ` (running "${payload.command}")` : ''), null);
+    setTerminalOutput(`[DESKTOP TERMINAL] ${d.message}${payload.command ? '\nExecuting: ' + payload.command : ''}`);
   }
-});
+}
+
+wbTermBtn.addEventListener('click', () => openNativeTerminal(null));
 
 wbCopyBtn.addEventListener('click', async () => {
   if (!ACTIVE_SESSION) return;

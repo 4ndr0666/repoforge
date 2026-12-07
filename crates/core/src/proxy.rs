@@ -60,6 +60,10 @@ impl EgressBudgetProxy {
         self.telemetry.lock().expect("proxy telemetry lock").clone()
     }
 
+    pub fn telemetry_handle(&self) -> Arc<Mutex<ProxyTelemetry>> {
+        Arc::clone(&self.telemetry)
+    }
+
     pub fn shutdown(self) {
         self.handle.abort();
     }

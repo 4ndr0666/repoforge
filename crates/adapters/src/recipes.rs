@@ -173,6 +173,8 @@ pub struct DirListing {
     pub parent_rel: Option<String>,
     pub entries: Vec<FileEntry>,
     pub detected_recipe: Option<String>,
+    #[serde(default)]
+    pub deps_installed: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -187,6 +189,8 @@ pub struct TrySessionInfo {
     pub isolated_shell_cmd: String,
     pub top_level_files: Vec<String>,
     pub detected_recipe: Option<String>,
+    #[serde(default)]
+    pub deps_installed: bool,
     pub observed_egress_domains: Vec<String>,
     pub egress_violations: Vec<String>,
     pub measured_token_spend_usd: f64,
@@ -280,6 +284,22 @@ fn format_modified(meta: &fs::Metadata) -> String {
             dt.format("%b %e %H:%M").to_string()
         })
         .unwrap_or_else(|| "—".to_string())
+}
+
+/// Check whether detected language dependencies are already installed inside this sandbox.
+/// Returns `true` when no local dependency recipe is required (e.g., reference-only or container).
+pub fn check_deps_installed(work_dir: &Path, sandbox_root: &Path) -> bool {
+    if work_dir.join("package-lock.json").is_file() || work_dir.join("package.json").is_file() {
+        work_dir.join("node_modules").is_dir()
+    } else if work_dir.join("pyproject.toml").is_file()
+        || work_dir.join("requirements.txt").is_file()
+    {
+        sandbox_root.join("venv").is_dir()
+    } else if work_dir.join("Cargo.toml").is_file() {
+        sandbox_root.join("target").is_dir()
+    } else {
+        true
+    }
 }
 
 pub fn detect_install_recipe_for_dir(work_dir: &Path) -> Option<(&'static str, String)> {
@@ -435,6 +455,7 @@ impl LiveTrySession {
         let top_level_files = list_top_level(&sandbox.paths.work_dir);
         let detected_recipe = detect_install_recipe_for_dir(&sandbox.paths.work_dir)
             .map(|(label, _)| label.to_string());
+        let deps_installed = check_deps_installed(&sandbox.paths.work_dir, &sandbox.paths.root);
         let snap = proxy.snapshot();
 
         let info = TrySessionInfo {
@@ -448,6 +469,7 @@ impl LiveTrySession {
             isolated_shell_cmd,
             top_level_files,
             detected_recipe,
+            deps_installed,
             observed_egress_domains: snap.observed_domains.into_iter().collect(),
             egress_violations: snap.egress_violations,
             measured_token_spend_usd: snap.measured_spend_usd,
@@ -533,12 +555,14 @@ impl LiveTrySession {
 
         let detected_recipe =
             detect_install_recipe_for_dir(&base).map(|(label, _)| label.to_string());
+        let deps_installed = check_deps_installed(&base, &self.sandbox.paths.root);
 
         Ok(DirListing {
             cwd_rel: rel_current,
             parent_rel,
             entries,
             detected_recipe,
+            deps_installed,
         })
     }
 
@@ -652,36 +676,184 @@ impl LiveTrySession {
             .collect())
     }
 
-    /// Best-effort launch of a native host terminal emulator directly inside the isolated sandbox.
-    pub fn launch_desktop_terminal(&self) -> Result<String, String> {
-        let shell = &self.info.isolated_shell_cmd;
-        let candidates: &[(&str, &[&str])] = &[
-            ("kitty", &["sh", "-c"]),
-            ("alacritty", &["-e", "sh", "-c"]),
-            ("foot", &["sh", "-c"]),
-            ("wezterm", &["start", "--", "sh", "-c"]),
-            ("ghostty", &["-e", "sh", "-c"]),
-            ("gnome-terminal", &["--", "sh", "-c"]),
-            ("konsole", &["-e", "sh", "-c"]),
-            ("xterm", &["-e", "sh", "-c"]),
-        ];
-        for (bin, args) in candidates {
-            if crate::binary_exists_on_path(bin) {
-                let mut cmd = Command::new(bin);
-                cmd.args(*args)
-                    .arg(shell)
+    /// Write a self-contained novice-friendly launcher script inside the sandbox tmp dir
+    /// that prints the sandbox banner, optionally executes an initial command, and keeps an
+    /// interactive shell open so the window never vanishes unexpectedly.
+    fn write_terminal_launcher(&self, initial_cmd: Option<&str>) -> Result<PathBuf, String> {
+        let ext = if cfg!(target_os = "macos") {
+            "command"
+        } else {
+            "sh"
+        };
+        let script_path = self
+            .sandbox
+            .paths
+            .tmp_dir
+            .join(format!("repoforge-terminal.{ext}"));
+        let mut body = String::new();
+        body.push_str("#!/usr/bin/env bash\n");
+        body.push_str("set +e\n");
+        body.push_str(&format!(
+            "export HOME='{}' XDG_CONFIG_HOME='{}' XDG_DATA_HOME='{}' XDG_CACHE_HOME='{}' TMPDIR='{}'\n",
+            self.sandbox.paths.home.display(),
+            self.sandbox.paths.xdg_config.display(),
+            self.sandbox.paths.xdg_data.display(),
+            self.sandbox.paths.xdg_cache.display(),
+            self.sandbox.paths.tmp_dir.display(),
+        ));
+        for (k, v) in &self.extra_env {
+            let safe_v = v.replace('\'', "'\"'\"'");
+            body.push_str(&format!("export {k}='{safe_v}'\n"));
+        }
+        body.push_str(&format!("cd '{}'\n", self.sandbox.paths.work_dir.display()));
+        body.push_str("printf '\\033[1;36m=== REPOFORGE ISOLATED SANDBOX ===\\033[0m\\n'\n");
+        body.push_str(&format!(
+            "printf 'REPO   : %s\\nPROXY  : %s\\nWORK   : %s\\n' '{}' '{}' '{}'\n",
+            self.info.manifest_id,
+            self.info.proxy_url,
+            self.sandbox.paths.work_dir.display(),
+        ));
+        if let Some(cmd) = initial_cmd.map(str::trim).filter(|c| !c.is_empty()) {
+            let safe_cmd = cmd.replace('\'', "'\"'\"'");
+            body.push_str(&format!(
+                "printf '\\033[1;33m>>> Running: %s\\033[0m\\n\\n' '{safe_cmd}'\n"
+            ));
+            body.push_str(&format!("{cmd}\n"));
+            body.push_str(
+                "printf '\\n\\033[1;36m[Command exited %d — interactive sandbox shell remains open; type exit to close]\\033[0m\\n' \"$?\"\n",
+            );
+        } else {
+            body.push_str(
+                "printf '\\033[2mType commands here (all network traffic routes through the RepoForge proxy; type exit to close).\\033[0m\\n\\n'\n",
+            );
+        }
+        body.push_str("exec \"${SHELL:-bash}\" -i\n");
+
+        fs::write(&script_path, body)
+            .map_err(|e| format!("failed to write terminal launcher: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&script_path, fs::Permissions::from_mode(0o700));
+        }
+        Ok(script_path)
+    }
+
+    /// Best-effort cross-OS launch of a native host terminal emulator directly inside the isolated sandbox.
+    /// Honors `REPOFORGE_TERMINAL` override first, then OS-appropriate native terminals.
+    pub fn launch_desktop_terminal(&self, initial_cmd: Option<&str>) -> Result<String, String> {
+        let launcher = self.write_terminal_launcher(initial_cmd)?;
+        let launcher_str = launcher.display().to_string();
+
+        if let Ok(custom) = std::env::var("REPOFORGE_TERMINAL") {
+            let bin = custom.trim();
+            if !bin.is_empty() && crate::binary_exists_on_path(bin) {
+                Command::new(bin)
+                    .args(["-e", &launcher_str])
                     .stdout(Stdio::null())
-                    .stderr(Stdio::null());
-                cmd.spawn()
-                    .map_err(|e| format!("failed to spawn {bin}: {e}"))?;
-                return Ok(format!("Launched {bin} inside isolated sandbox."));
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .map_err(|e| format!("failed to spawn REPOFORGE_TERMINAL ({bin}): {e}"))?;
+                return Ok(format!(
+                    "Launched {bin} (REPOFORGE_TERMINAL) inside isolated sandbox."
+                ));
             }
         }
-        Err("No supported desktop terminal found on PATH; use the built-in web shell or Copy Shell Cmd.".to_string())
+
+        #[cfg(target_os = "macos")]
+        {
+            let app = if Path::new("/Applications/iTerm.app").exists() {
+                "iTerm"
+            } else {
+                "Terminal"
+            };
+            Command::new("open")
+                .args(["-a", app, &launcher_str])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("failed to open macOS {app}: {e}"))?;
+            return Ok(format!("Launched macOS {app} inside isolated sandbox."));
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            let work = self.sandbox.paths.work_dir.display().to_string();
+            let run_tail = initial_cmd
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+                .map(|c| format!("{c} & "))
+                .unwrap_or_default();
+            if crate::binary_exists_on_path("wt.exe") {
+                Command::new("wt.exe")
+                    .args([
+                        "-d",
+                        &work,
+                        "cmd",
+                        "/K",
+                        &format!("{run_tail}echo RepoForge Sandbox Ready"),
+                    ])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .map_err(|e| format!("failed to spawn Windows Terminal (wt.exe): {e}"))?;
+                return Ok(
+                    "Launched Windows Terminal (wt.exe) inside isolated sandbox.".to_string(),
+                );
+            }
+            Command::new("cmd.exe")
+                .args([
+                    "/C",
+                    "start",
+                    "RepoForge Sandbox",
+                    "cmd",
+                    "/K",
+                    &format!("cd /d "{work}" & {run_tail}echo RepoForge Sandbox Ready"),
+                ])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("failed to spawn cmd.exe: {e}"))?;
+            return Ok("Launched Windows Command Prompt inside isolated sandbox.".to_string());
+        }
+
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let candidates: &[(&str, &[&str])] = &[
+                ("kitty", &["--"]),
+                ("alacritty", &["-e"]),
+                ("foot", &["--"]),
+                ("wezterm", &["start", "--"]),
+                ("ghostty", &["-e"]),
+                ("gnome-terminal", &["--"]),
+                ("konsole", &["-e"]),
+                ("xfce4-terminal", &["-x"]),
+                ("xterm", &["-e"]),
+            ];
+            for (bin, args) in candidates {
+                if crate::binary_exists_on_path(bin) {
+                    let mut cmd = Command::new(bin);
+                    cmd.args(*args)
+                        .arg(&launcher_str)
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null());
+                    cmd.spawn()
+                        .map_err(|e| format!("failed to spawn {bin}: {e}"))?;
+                    return Ok(format!("Launched {bin} inside isolated sandbox."));
+                }
+            }
+            Err("No supported desktop terminal found on PATH (set REPOFORGE_TERMINAL or use Copy Shell Cmd).".to_string())
+        }
     }
 
     pub fn telemetry(&self) -> repoforge_core::proxy::ProxyTelemetry {
         self.proxy.snapshot()
+    }
+
+    pub fn telemetry_handle(
+        &self,
+    ) -> std::sync::Arc<std::sync::Mutex<repoforge_core::proxy::ProxyTelemetry>> {
+        self.proxy.telemetry_handle()
     }
 
     pub fn destroy(self) -> DestroyReport {
@@ -763,5 +935,22 @@ mod tests {
         let (label, cmd2) = detect_install_recipe_for_dir(tmp2.path()).unwrap();
         assert_eq!(label, "cargo check (Rust)");
         assert_eq!(cmd2, "cargo check");
+    }
+
+    #[test]
+    fn check_deps_installed_guards_node_python_rust_and_allows_reference() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("sandbox");
+        let work = root.join("work");
+        fs::create_dir_all(&work).unwrap();
+
+        // Reference-only repo (no recipe) -> true
+        assert!(check_deps_installed(&work, &root));
+
+        // Node repo without node_modules -> false; with node_modules -> true
+        fs::write(work.join("package.json"), r#"{"name":"demo"}"#).unwrap();
+        assert!(!check_deps_installed(&work, &root));
+        fs::create_dir_all(work.join("node_modules")).unwrap();
+        assert!(check_deps_installed(&work, &root));
     }
 }
