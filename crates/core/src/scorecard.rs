@@ -49,24 +49,27 @@ impl ScoreBreakdown {
             0 => 0,
         };
 
+        let unexecuted = matches!(verdict, Verdict::FailPreflight | Verdict::UnsupportedOs);
+
         let egress_hygiene: u8 =
-            if egress_violations.is_empty() && verdict != Verdict::EgressViolation {
+            if !unexecuted && egress_violations.is_empty() && verdict != Verdict::EgressViolation {
                 25
             } else {
                 0
             };
 
-        let cost_transparency: u8 = if verdict == Verdict::BudgetExceeded {
+        let cost_transparency: u8 = if unexecuted || verdict == Verdict::BudgetExceeded {
             0
         } else {
             15
         };
 
-        let clean_teardown: u8 = if teardown_diff_clean && verdict != Verdict::FailTeardown {
-            15
-        } else {
-            0
-        };
+        let clean_teardown: u8 =
+            if !unexecuted && teardown_diff_clean && verdict != Verdict::FailTeardown {
+                15
+            } else {
+                0
+            };
 
         let total = setup_friction
             + cross_platform_parity
@@ -74,8 +77,10 @@ impl ScoreBreakdown {
             + cost_transparency
             + clean_teardown;
 
-        let auto_fail = egress_hygiene == 0 || clean_teardown == 0;
-        let grade = if auto_fail || total < 60 {
+        let auto_fail = verdict != Verdict::Pass || egress_hygiene == 0 || clean_teardown == 0;
+        let grade = if verdict == Verdict::UnsupportedOs {
+            "N/A"
+        } else if auto_fail || total < 60 {
             "F"
         } else if total >= 90 {
             "A"
@@ -226,8 +231,17 @@ mod tests {
         let mac_only =
             ScoreBreakdown::compute(Verdict::UnsupportedOs, 0, 0, &[HostOs::Macos], &[], true);
         assert_eq!(mac_only.cross_platform_parity, 5);
-        assert_eq!(mac_only.total, 60);
-        assert_eq!(mac_only.grade, "D");
+        assert_eq!(mac_only.egress_hygiene, 0);
+        assert_eq!(mac_only.total, 5);
+        assert_eq!(mac_only.grade, "N/A");
+
+        // FailPreflight must never receive an inflated A grade for unexecuted dimensions.
+        let preflight_fail =
+            ScoreBreakdown::compute(Verdict::FailPreflight, 2, 1, &all_os, &[], true);
+        assert_eq!(preflight_fail.setup_friction, 15);
+        assert_eq!(preflight_fail.egress_hygiene, 0);
+        assert_eq!(preflight_fail.total, 35);
+        assert_eq!(preflight_fail.grade, "F");
 
         // Egress violation must auto-fail to F even if other scores are high.
         let leak = ScoreBreakdown::compute(

@@ -230,6 +230,8 @@ pub struct LiveTrySession {
     sandbox: SandboxRun,
     proxy: EgressBudgetProxy,
     extra_env: BTreeMap<String, String>,
+    state_dir: PathBuf,
+    host_os: HostOs,
 }
 
 fn format_size(bytes: u64) -> String {
@@ -371,8 +373,15 @@ impl LiveTrySession {
         }
 
         let mut missing = Vec::new();
+        let mut extra_path_dirs: Vec<PathBuf> = Vec::new();
         for bin in &manifest.preflight_binaries {
-            if !crate::binary_exists_on_path(bin) {
+            if bin == "uv" {
+                match crate::ensure_uv_available(state_dir, host_os).await {
+                    Ok(Some(uv_dir)) => extra_path_dirs.push(uv_dir),
+                    Ok(None) => {}
+                    Err(reason) => missing.push(format!("uv (auto-bootstrap failed: {reason})")),
+                }
+            } else if !crate::binary_exists_on_path(bin) {
                 missing.push(bin.clone());
             }
         }
@@ -401,7 +410,15 @@ impl LiveTrySession {
         .map_err(|e| format!("proxy start failed: {e}"))?;
 
         let proxy_url = format!("http://{}", proxy.addr);
-        let extra_env = build_language_env(manifest.adapter, &sandbox.paths, &proxy_url);
+        let mut extra_env = build_language_env(manifest.adapter, &sandbox.paths, &proxy_url);
+        let venv_bin =
+            sandbox
+                .paths
+                .root
+                .join("venv")
+                .join(if cfg!(windows) { "Scripts" } else { "bin" });
+        extra_path_dirs.push(venv_bin);
+        crate::prepend_dirs_to_path(&mut extra_env, &extra_path_dirs);
 
         if manifest.adapter == AdapterKind::ReferenceOnly {
             let repo_git = format!("{}.git", manifest.repo_url.trim_end_matches(".git"));
@@ -440,8 +457,12 @@ impl LiveTrySession {
             }
         }
 
+        let path_export = extra_env
+            .get("PATH")
+            .cloned()
+            .unwrap_or_else(|| "$PATH".to_string());
         let isolated_shell_cmd = format!(
-            "env -i TERM=\"${{TERM:-xterm-256color}}\" HOME='{}' XDG_CONFIG_HOME='{}' XDG_DATA_HOME='{}' XDG_CACHE_HOME='{}' TMPDIR='{}' HTTP_PROXY='{}' HTTPS_PROXY='{}' PATH=\"$PATH\" bash -c 'cd \"{}\" && exec bash'",
+            "env -i TERM=\"${{TERM:-xterm-256color}}\" HOME='{}' XDG_CONFIG_HOME='{}' XDG_DATA_HOME='{}' XDG_CACHE_HOME='{}' TMPDIR='{}' HTTP_PROXY='{}' HTTPS_PROXY='{}' PATH='{}' bash -c 'cd \"{}\" && exec bash'",
             sandbox.paths.home.display(),
             sandbox.paths.xdg_config.display(),
             sandbox.paths.xdg_data.display(),
@@ -449,6 +470,7 @@ impl LiveTrySession {
             sandbox.paths.tmp_dir.display(),
             proxy_url,
             proxy_url,
+            path_export.replace('\'', "'\"'\"'"),
             sandbox.paths.work_dir.display(),
         );
 
@@ -482,6 +504,8 @@ impl LiveTrySession {
             sandbox,
             proxy,
             extra_env,
+            state_dir: state_dir.to_path_buf(),
+            host_os,
         })
     }
 
@@ -658,6 +682,19 @@ impl LiveTrySession {
         else {
             return Err("No automated language recipe detected (no package.json, pyproject.toml, requirements.txt, Cargo.toml, or Dockerfile found).".to_string());
         };
+        if cmd.starts_with("uv ") {
+            match crate::ensure_uv_available(&self.state_dir, self.host_os).await {
+                Ok(Some(uv_dir)) => {
+                    crate::prepend_dirs_to_path(&mut self.extra_env, &[uv_dir]);
+                }
+                Ok(None) => {}
+                Err(reason) => {
+                    return Err(format!(
+                        "FAIL_PREFLIGHT: uv is required for Python dependency install and auto-bootstrap failed: {reason}"
+                    ));
+                }
+            }
+        }
         self.exec_command_with_timeout(&cmd, None, std::time::Duration::from_secs(180))
             .await
     }

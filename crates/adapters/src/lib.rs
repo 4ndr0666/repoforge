@@ -12,7 +12,8 @@ use repoforge_core::scorecard::{
     ScoreBreakdown, Scorecard, AI_DISCLOSURE_FOOTER, SCORECARD_SCHEMA_VERSION,
 };
 use repoforge_core::verdict::{AdapterKind, HostOs, Verdict};
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 pub const ADAPTER_API_VERSION: &str = repoforge_core::CRATE_VERSION;
@@ -59,6 +60,240 @@ pub fn detect_container_runtime(host_os: HostOs) -> Option<&'static str> {
             }
         }
     }
+}
+
+fn uv_binary_name() -> &'static str {
+    if cfg!(windows) {
+        "uv.exe"
+    } else {
+        "uv"
+    }
+}
+
+/// Managed isolated venv bin directory inside RepoForge's state_dir for auto-bootstrapped `uv`.
+pub fn managed_uv_venv_bin_dir(state_dir: &Path) -> PathBuf {
+    state_dir
+        .join("tools")
+        .join("uv-venv")
+        .join(if cfg!(windows) { "Scripts" } else { "bin" })
+}
+
+/// Managed standalone bin directory inside RepoForge's state_dir for fallback `uv` install.
+pub fn managed_uv_standalone_dir(state_dir: &Path) -> PathBuf {
+    state_dir.join("tools").join("bin")
+}
+
+fn resolve_absolute_dir(dir: &Path) -> PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(dir) {
+        canon
+    } else if dir.is_absolute() {
+        dir.to_path_buf()
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(dir)
+    } else {
+        dir.to_path_buf()
+    }
+}
+
+/// Search RepoForge's managed tool cache and standard user-local install directories
+/// (`~/.local/bin`, `~/.cargo/bin`, `%USERPROFILE%\.local\bin`, `%USERPROFILE%\.cargo\bin`)
+/// for an existing `uv` binary that may not be present on a non-login shell's `PATH`.
+pub fn find_uv_bin_dir(state_dir: &Path) -> Option<PathBuf> {
+    let bin = uv_binary_name();
+    let mut candidates = vec![
+        managed_uv_venv_bin_dir(state_dir),
+        managed_uv_standalone_dir(state_dir),
+    ];
+    if let Ok(home) = std::env::var("HOME") {
+        let h = PathBuf::from(home);
+        candidates.push(h.join(".local").join("bin"));
+        candidates.push(h.join(".cargo").join("bin"));
+    }
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let h = PathBuf::from(profile);
+        candidates.push(h.join(".local").join("bin"));
+        candidates.push(h.join(".cargo").join("bin"));
+    }
+    for dir in candidates {
+        if dir.join(bin).is_file() {
+            return Some(resolve_absolute_dir(&dir));
+        }
+    }
+    None
+}
+
+/// Cross-platform `PATH` prepender using `std::env::join_paths` (`:` on Unix, `;` on Windows).
+pub fn prepend_dirs_to_path(extra_env: &mut BTreeMap<String, String>, dirs: &[PathBuf]) {
+    if dirs.is_empty() {
+        return;
+    }
+    let existing: Vec<PathBuf> = extra_env
+        .get("PATH")
+        .map(std::ffi::OsStr::new)
+        .map(|s| std::env::split_paths(s).collect())
+        .or_else(|| std::env::var_os("PATH").map(|s| std::env::split_paths(&s).collect()))
+        .unwrap_or_default();
+
+    let mut combined: Vec<PathBuf> = Vec::with_capacity(dirs.len() + existing.len());
+    for d in dirs {
+        let abs = resolve_absolute_dir(d);
+        if !combined.iter().any(|p| p == &abs) {
+            combined.push(abs);
+        }
+    }
+    for d in existing {
+        if !combined.iter().any(|p| p == &d) {
+            combined.push(d);
+        }
+    }
+    if let Ok(joined) = std::env::join_paths(combined) {
+        extra_env.insert("PATH".to_string(), joined.to_string_lossy().into_owned());
+    }
+}
+
+/// Cross-platform `uv` dependency guardrail:
+/// 1. Returns `Ok(None)` if `uv` is already available on host `PATH`.
+/// 2. Returns `Ok(Some(bin_dir))` if found in RepoForge's managed tool cache or `~/.local/bin`/`~/.cargo/bin`.
+/// 3. Otherwise auto-bootstraps `uv` inside `<state_dir>/tools/` with zero host pollution:
+///    - Primary: `python3`/`python -m venv <state_dir>/tools/uv-venv` + `pip install uv` (Linux/macOS/Windows, PEP 668 safe).
+///    - Fallback: official Astral unmanaged installer with `UV_UNMANAGED_INSTALL=<state_dir>/tools/bin` + `UV_NO_MODIFY_PATH=1`.
+pub async fn ensure_uv_available(
+    state_dir: &Path,
+    host_os: HostOs,
+) -> Result<Option<PathBuf>, String> {
+    if binary_exists_on_path("uv") {
+        return Ok(None);
+    }
+    if let Some(dir) = find_uv_bin_dir(state_dir) {
+        return Ok(Some(dir));
+    }
+
+    let abs_state = resolve_absolute_dir(state_dir);
+    let tools_dir = abs_state.join("tools");
+    std::fs::create_dir_all(&tools_dir)
+        .map_err(|e| format!("failed to create managed tools dir: {e}"))?;
+
+    let mut errors = Vec::new();
+
+    // Strategy 1 (Primary): Cross-platform isolated Python venv bootstrap (`pypi.org` / `files.pythonhosted.org`).
+    let python_bin = ["python3", "python"]
+        .into_iter()
+        .find(|b| binary_exists_on_path(b));
+    if let Some(py) = python_bin {
+        let venv_dir = tools_dir.join("uv-venv");
+        let venv_out = tokio::process::Command::new(py)
+            .args(["-m", "venv"])
+            .arg(&venv_dir)
+            .output()
+            .await;
+        match venv_out {
+            Ok(o) if o.status.success() => {
+                let venv_bin = managed_uv_venv_bin_dir(&abs_state);
+                let venv_py = venv_bin.join(if cfg!(windows) {
+                    "python.exe"
+                } else {
+                    "python"
+                });
+                let pip_out = tokio::process::Command::new(&venv_py)
+                    .args([
+                        "-m",
+                        "pip",
+                        "install",
+                        "--disable-pip-version-check",
+                        "--no-input",
+                        "--quiet",
+                        "uv",
+                    ])
+                    .output()
+                    .await;
+                match pip_out {
+                    Ok(po) if po.status.success() && venv_bin.join(uv_binary_name()).is_file() => {
+                        return Ok(Some(resolve_absolute_dir(&venv_bin)));
+                    }
+                    Ok(po) => {
+                        errors.push(format!(
+                            "pip install uv exited {:?}: {}",
+                            po.status.code(),
+                            String::from_utf8_lossy(&po.stderr).trim()
+                        ));
+                    }
+                    Err(e) => errors.push(format!("pip spawn error: {e}")),
+                }
+            }
+            Ok(o) => {
+                errors.push(format!(
+                    "{py} -m venv exited {:?}: {}",
+                    o.status.code(),
+                    String::from_utf8_lossy(&o.stderr).trim()
+                ));
+            }
+            Err(e) => errors.push(format!("{py} -m venv spawn error: {e}")),
+        }
+    } else {
+        errors.push("python3/python not found on PATH".to_string());
+    }
+
+    // Strategy 2 (Fallback): Official Astral unmanaged installer into `<state_dir>/tools/bin`.
+    let standalone_bin = managed_uv_standalone_dir(&abs_state);
+    std::fs::create_dir_all(&standalone_bin)
+        .map_err(|e| format!("failed to create standalone uv dir: {e}"))?;
+
+    match host_os {
+        HostOs::Linux | HostOs::Macos => {
+            if binary_exists_on_path("curl") && binary_exists_on_path("sh") {
+                let out = tokio::process::Command::new("sh")
+                    .args(["-c", "curl -LsSf https://astral.sh/uv/install.sh | sh"])
+                    .env("UV_UNMANAGED_INSTALL", &standalone_bin)
+                    .env("UV_NO_MODIFY_PATH", "1")
+                    .output()
+                    .await;
+                match out {
+                    Ok(o) if o.status.success() && standalone_bin.join("uv").is_file() => {
+                        return Ok(Some(resolve_absolute_dir(&standalone_bin)));
+                    }
+                    Ok(o) => errors.push(format!(
+                        "astral install.sh exited {:?}: {}",
+                        o.status.code(),
+                        String::from_utf8_lossy(&o.stderr).trim()
+                    )),
+                    Err(e) => errors.push(format!("astral install.sh spawn error: {e}")),
+                }
+            } else {
+                errors.push("curl/sh not available for fallback uv installer".to_string());
+            }
+        }
+        HostOs::Windows => {
+            if binary_exists_on_path("powershell") {
+                let out = tokio::process::Command::new("powershell")
+                    .args([
+                        "-NoProfile",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-Command",
+                        "irm https://astral.sh/uv/install.ps1 | iex",
+                    ])
+                    .env("UV_UNMANAGED_INSTALL", &standalone_bin)
+                    .env("UV_NO_MODIFY_PATH", "1")
+                    .output()
+                    .await;
+                match out {
+                    Ok(o) if o.status.success() && standalone_bin.join("uv.exe").is_file() => {
+                        return Ok(Some(resolve_absolute_dir(&standalone_bin)));
+                    }
+                    Ok(o) => errors.push(format!(
+                        "astral install.ps1 exited {:?}: {}",
+                        o.status.code(),
+                        String::from_utf8_lossy(&o.stderr).trim()
+                    )),
+                    Err(e) => errors.push(format!("astral install.ps1 spawn error: {e}")),
+                }
+            } else {
+                errors.push("powershell not available for fallback uv installer".to_string());
+            }
+        }
+    }
+
+    Err(errors.join("; "))
 }
 
 pub async fn execute_manifest(
@@ -124,10 +359,17 @@ pub async fn execute_manifest(
         );
     }
 
-    // 2. Preflight binary & OCI runtime check
+    // 2. Preflight binary & OCI runtime check (with cross-platform `uv` auto-bootstrap guardrail)
     let mut missing_bins = Vec::new();
+    let mut extra_path_dirs: Vec<PathBuf> = Vec::new();
     for bin in &manifest.preflight_binaries {
-        if !binary_exists_on_path(bin) {
+        if bin == "uv" {
+            match ensure_uv_available(state_dir, host_os).await {
+                Ok(Some(uv_dir)) => extra_path_dirs.push(uv_dir),
+                Ok(None) => {}
+                Err(reason) => missing_bins.push(format!("uv (auto-bootstrap failed: {reason})")),
+            }
+        } else if !binary_exists_on_path(bin) {
             missing_bins.push(bin.clone());
         }
     }
@@ -189,7 +431,8 @@ pub async fn execute_manifest(
     };
 
     let proxy_url = format!("http://{}", proxy.addr);
-    let extra_env = recipes::build_language_env(manifest.adapter, &sandbox.paths, &proxy_url);
+    let mut extra_env = recipes::build_language_env(manifest.adapter, &sandbox.paths, &proxy_url);
+    prepend_dirs_to_path(&mut extra_env, &extra_path_dirs);
 
     let mut verdict = Verdict::Pass;
     let mut summary = format!(
@@ -362,6 +605,53 @@ mod tests {
         assert_eq!(card.rubric.total, 100);
         assert_eq!(card.rubric.grade, "A");
         assert!(card.teardown_diff_clean);
+    }
+
+    #[test]
+    fn uv_guardrail_discovers_managed_venv_and_prepends_path() {
+        let tmp = tempdir().unwrap();
+        let uv_dir = managed_uv_venv_bin_dir(tmp.path());
+        std::fs::create_dir_all(&uv_dir).unwrap();
+        let uv_bin = uv_dir.join(uv_binary_name());
+        std::fs::write(&uv_bin, "#!/bin/sh\necho uv 0.0.0\n").unwrap();
+
+        let found = find_uv_bin_dir(tmp.path()).expect("should discover managed uv bin dir");
+        assert!(found.is_absolute());
+        assert!(found.join(uv_binary_name()).is_file());
+
+        let mut env = BTreeMap::new();
+        prepend_dirs_to_path(&mut env, std::slice::from_ref(&found));
+        let path_val = env.get("PATH").expect("PATH populated");
+        let first = std::env::split_paths(path_val).next().unwrap();
+        assert_eq!(first, found);
+    }
+
+    #[tokio::test]
+    async fn execute_manifest_accepts_managed_uv_without_host_uv() {
+        let tmp = tempdir().unwrap();
+        let uv_dir = managed_uv_venv_bin_dir(tmp.path());
+        std::fs::create_dir_all(&uv_dir).unwrap();
+        let uv_bin = uv_dir.join(uv_binary_name());
+        std::fs::write(&uv_bin, "#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&uv_bin).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&uv_bin, perms).unwrap();
+        }
+
+        let mut m = base_manifest(
+            AdapterKind::UvPython,
+            vec![HostOs::Linux, HostOs::Macos, HostOs::Windows],
+        );
+        m.preflight_binaries = vec!["uv".to_string()];
+        m.provision_cmd = Some(vec!["sh".into(), "-c".into(), "command -v uv".into()]);
+        m.smoke_probe_cmd = Some(vec!["sh".into(), "-c".into(), "command -v uv".into()]);
+
+        let card = execute_manifest(&m, b"fixture", tmp.path(), HostOs::current()).await;
+        assert_eq!(card.verdict, Verdict::Pass);
+        assert_eq!(card.rubric.grade, "A");
     }
 
     #[tokio::test]
