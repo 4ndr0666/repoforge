@@ -174,7 +174,7 @@ pub fn extract_local_brief(manifest: &RepoManifest, work_dir: &Path) -> RepoBrie
                 pkg_desc = parse_simple_toml_description(&raw);
             }
             if raw.contains("pytest") {
-                suggested_commands.push("pytest".to_string());
+                suggested_commands.push("python -m pytest".to_string());
             }
         }
     } else if work_dir.join("requirements.txt").is_file() {

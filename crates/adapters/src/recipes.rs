@@ -288,16 +288,52 @@ fn format_modified(meta: &fs::Metadata) -> String {
         .unwrap_or_else(|| "—".to_string())
 }
 
+/// Inspect `pyproject.toml` for common dev/test optional dependency groups so sandboxed
+/// test runs get repo-declared test dependencies inside `$VIRTUAL_ENV` without escaping to host Python.
+fn detect_pyproject_extras(pyproject_path: &Path) -> Vec<&'static str> {
+    let Ok(raw) = fs::read_to_string(pyproject_path) else {
+        return vec![];
+    };
+    let mut in_opt_deps = false;
+    let mut extras = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_opt_deps = trimmed == "[project.optional-dependencies]";
+            continue;
+        }
+        if in_opt_deps {
+            if let Some((k, _)) = trimmed.split_once('=') {
+                let key = k.trim().trim_matches('"').trim_matches('\'');
+                if key == "dev" && !extras.contains(&"dev") {
+                    extras.push("dev");
+                } else if key == "test" && !extras.contains(&"test") {
+                    extras.push("test");
+                }
+            }
+        }
+    }
+    extras
+}
+
 fn detect_python_recipe(work_dir: &Path) -> Option<(&'static str, String)> {
-    if work_dir.join("pyproject.toml").is_file() {
+    let pyproject = work_dir.join("pyproject.toml");
+    if pyproject.is_file() {
+        let extras = detect_pyproject_extras(&pyproject);
+        let target = if extras.is_empty() {
+            ".".to_string()
+        } else {
+            format!("\".[{}]\"", extras.join(","))
+        };
         Some((
             "uv pip install (Python)",
-            "uv venv --clear \"$VIRTUAL_ENV\" && uv pip install -e .".to_string(),
+            format!("uv venv --clear \"$VIRTUAL_ENV\" && uv pip install -e {target} pytest"),
         ))
     } else if work_dir.join("requirements.txt").is_file() {
         Some((
             "uv pip install (requirements.txt)",
-            "uv venv --clear \"$VIRTUAL_ENV\" && uv pip install -r requirements.txt".to_string(),
+            "uv venv --clear \"$VIRTUAL_ENV\" && uv pip install -r requirements.txt pytest"
+                .to_string(),
         ))
     } else {
         None
@@ -508,7 +544,7 @@ impl LiveTrySession {
                 .root
                 .join("venv")
                 .join(if cfg!(windows) { "Scripts" } else { "bin" });
-        extra_path_dirs.push(venv_bin);
+        extra_path_dirs.insert(0, venv_bin);
         crate::prepend_dirs_to_path(&mut extra_env, &extra_path_dirs);
 
         if manifest.adapter == AdapterKind::ReferenceOnly {
@@ -783,7 +819,12 @@ impl LiveTrySession {
         if cmd.starts_with("uv ") {
             match crate::ensure_uv_available(&self.state_dir, self.host_os).await {
                 Ok(Some(uv_dir)) => {
-                    crate::prepend_dirs_to_path(&mut self.extra_env, &[uv_dir]);
+                    let venv_bin = self.sandbox.paths.root.join("venv").join(if cfg!(windows) {
+                        "Scripts"
+                    } else {
+                        "bin"
+                    });
+                    crate::prepend_dirs_to_path(&mut self.extra_env, &[venv_bin, uv_dir]);
                 }
                 Ok(None) => {}
                 Err(reason) => {
@@ -1141,5 +1182,21 @@ mod tests {
             &work,
             &root
         ));
+    }
+
+    #[test]
+    fn python_recipe_includes_pytest_and_dev_test_extras() {
+        let tmp = tempfile::tempdir().unwrap();
+        let work = tmp.path();
+        fs::write(
+            work.join("pyproject.toml"),
+            "[project]\nname = 'demo'\n[project.optional-dependencies]\ndev = ['pytest', 'httpx']\ntest = ['pillow']\n",
+        )
+        .unwrap();
+
+        let (_, cmd) = detect_install_recipe_for_adapter(AdapterKind::UvPython, work).unwrap();
+        assert!(cmd.contains("uv venv --clear"));
+        assert!(cmd.contains("\".[dev,test]\""));
+        assert!(cmd.contains("pytest"));
     }
 }
