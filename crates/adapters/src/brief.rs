@@ -174,7 +174,11 @@ pub fn extract_local_brief(manifest: &RepoManifest, work_dir: &Path) -> RepoBrie
                 pkg_desc = parse_simple_toml_description(&raw);
             }
             if raw.contains("pytest") {
-                suggested_commands.push("python -m pytest".to_string());
+                if work_dir.join("tests").is_dir() {
+                    suggested_commands.push("python -m pytest tests".to_string());
+                } else {
+                    suggested_commands.push("python -m pytest".to_string());
+                }
             }
         }
     } else if work_dir.join("requirements.txt").is_file() {
@@ -391,5 +395,21 @@ mod tests {
         );
         assert_eq!(brief.summary, "Manifest fallback description");
         assert_eq!(brief.suggested_commands, vec!["ls -la".to_string()]);
+    }
+
+    #[test]
+    fn extract_local_brief_scopes_pytest_to_tests_dir_when_present() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(
+            tmp.path().join("pyproject.toml"),
+            "[project]\nname = 'pixelrag'\n[tool.pytest.ini_options]\n",
+        )
+        .unwrap();
+        fs::create_dir_all(tmp.path().join("tests")).unwrap();
+        let brief = extract_local_brief(&sample_manifest(None), tmp.path());
+        assert!(brief
+            .suggested_commands
+            .iter()
+            .any(|c| c == "python -m pytest tests"));
     }
 }
