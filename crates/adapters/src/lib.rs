@@ -296,6 +296,248 @@ pub async fn ensure_uv_available(
     Err(errors.join("; "))
 }
 
+pub const MANAGED_ZIG_VERSION: &str = "0.16.0";
+
+fn exe_name(bin: &str) -> String {
+    if cfg!(windows) && !bin.ends_with(".exe") {
+        format!("{bin}.exe")
+    } else {
+        bin.to_string()
+    }
+}
+
+/// Managed directory inside RepoForge's `state_dir` for auto-bootstrapped Zig (`0.16.0`).
+pub fn managed_zig_dir(state_dir: &Path) -> PathBuf {
+    state_dir.join("tools").join("zig")
+}
+
+/// Managed isolated venv bin directory inside RepoForge's `state_dir` for Python CLI tools (`yt-dlp`, `whisper`).
+pub fn managed_py_tools_bin_dir(state_dir: &Path) -> PathBuf {
+    state_dir
+        .join("tools")
+        .join("py-tools")
+        .join(if cfg!(windows) { "Scripts" } else { "bin" })
+}
+
+/// Search RepoForge's managed tool caches and standard user-local install directories
+/// (`~/.local/bin`, `~/.cargo/bin`, `%USERPROFILE%\.local\bin`, `%USERPROFILE%\.cargo\bin`)
+/// for an existing binary that may be absent from a non-login shell's `PATH`.
+pub fn find_managed_or_user_bin_dir(bin: &str, state_dir: &Path) -> Option<PathBuf> {
+    let fname = exe_name(bin);
+    let mut candidates = vec![
+        managed_uv_venv_bin_dir(state_dir),
+        managed_py_tools_bin_dir(state_dir),
+        managed_zig_dir(state_dir),
+        managed_uv_standalone_dir(state_dir),
+    ];
+    if let Ok(home) = std::env::var("HOME") {
+        let h = PathBuf::from(home);
+        candidates.push(h.join(".local").join("bin"));
+        candidates.push(h.join(".cargo").join("bin"));
+    }
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let h = PathBuf::from(profile);
+        candidates.push(h.join(".local").join("bin"));
+        candidates.push(h.join(".cargo").join("bin"));
+    }
+    for dir in candidates {
+        if dir.join(&fname).is_file() {
+            return Some(resolve_absolute_dir(&dir));
+        }
+    }
+    None
+}
+
+/// Compute the official ziglang.org download URL for the host OS/architecture (`0.16.0`).
+pub fn zig_download_url(host_os: HostOs, arch: &str) -> Result<String, String> {
+    let zig_arch = match arch {
+        "x86_64" => "x86_64",
+        "aarch64" => "aarch64",
+        other => {
+            return Err(format!(
+                "unsupported CPU architecture for Zig auto-bootstrap: {other}"
+            ))
+        }
+    };
+    let (zig_os, ext) = match host_os {
+        HostOs::Linux => ("linux", "tar.xz"),
+        HostOs::Macos => ("macos", "tar.xz"),
+        HostOs::Windows => ("windows", "zip"),
+    };
+    Ok(format!(
+        "https://ziglang.org/download/{MANAGED_ZIG_VERSION}/zig-{zig_arch}-{zig_os}-{MANAGED_ZIG_VERSION}.{ext}"
+    ))
+}
+
+/// Cross-platform `zig` (`0.16.0`) auto-bootstrap guardrail into `<state_dir>/tools/zig`
+/// with zero host pollution.
+pub async fn ensure_zig_available(
+    state_dir: &Path,
+    host_os: HostOs,
+) -> Result<Option<PathBuf>, String> {
+    if binary_exists_on_path("zig") {
+        return Ok(None);
+    }
+    if let Some(dir) = find_managed_or_user_bin_dir("zig", state_dir) {
+        return Ok(Some(dir));
+    }
+
+    let abs_state = resolve_absolute_dir(state_dir);
+    let zig_dir = managed_zig_dir(&abs_state);
+    std::fs::create_dir_all(&zig_dir)
+        .map_err(|e| format!("failed to create managed zig dir: {e}"))?;
+
+    let url = zig_download_url(host_os, std::env::consts::ARCH)?;
+    let zig_bin = zig_dir.join(exe_name("zig"));
+
+    match host_os {
+        HostOs::Linux | HostOs::Macos => {
+            if !binary_exists_on_path("curl") || !binary_exists_on_path("tar") {
+                return Err("curl and tar are required to auto-bootstrap Zig 0.16.0".to_string());
+            }
+            let cmd = format!(
+                "curl -fsSL '{}' | tar -xJ --strip-components=1 -C '{}'",
+                url,
+                zig_dir.display()
+            );
+            let out = tokio::process::Command::new("sh")
+                .args(["-c", &cmd])
+                .output()
+                .await
+                .map_err(|e| format!("zig bootstrap spawn error: {e}"))?;
+            if out.status.success() && zig_bin.is_file() {
+                return Ok(Some(resolve_absolute_dir(&zig_dir)));
+            }
+            Err(format!(
+                "zig {MANAGED_ZIG_VERSION} download/extract exited {:?}: {}",
+                out.status.code(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))
+        }
+        HostOs::Windows => {
+            if !binary_exists_on_path("powershell") {
+                return Err(
+                    "powershell is required to auto-bootstrap Zig 0.16.0 on Windows".to_string(),
+                );
+            }
+            let ps_script = format!(
+                "$zip = Join-Path '{}' 'zig.zip'; Invoke-WebRequest -UseBasicParsing -Uri '{}' -OutFile $zip; Expand-Archive -Path $zip -DestinationPath '{}' -Force; Remove-Item $zip -Force; $sub = Get-ChildItem '{}' -Directory | Select-Object -First 1; if ($sub) {{ Copy-Item (Join-Path $sub.FullName '*') '{}' -Recurse -Force }}",
+                zig_dir.display(),
+                url,
+                zig_dir.display(),
+                zig_dir.display(),
+                zig_dir.display()
+            );
+            let out = tokio::process::Command::new("powershell")
+                .args([
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-Command",
+                    &ps_script,
+                ])
+                .output()
+                .await
+                .map_err(|e| format!("zig bootstrap powershell spawn error: {e}"))?;
+            if out.status.success() && zig_bin.is_file() {
+                return Ok(Some(resolve_absolute_dir(&zig_dir)));
+            }
+            Err(format!(
+                "zig {MANAGED_ZIG_VERSION} Windows bootstrap exited {:?}: {}",
+                out.status.code(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))
+        }
+    }
+}
+
+/// Cross-platform isolated Python CLI tool guardrail (`yt-dlp`, `whisper`) inside `<state_dir>/tools/py-tools`.
+pub async fn ensure_python_cli_tool(
+    bin: &str,
+    pip_pkg: &str,
+    state_dir: &Path,
+) -> Result<Option<PathBuf>, String> {
+    if binary_exists_on_path(bin) {
+        return Ok(None);
+    }
+    if let Some(dir) = find_managed_or_user_bin_dir(bin, state_dir) {
+        return Ok(Some(dir));
+    }
+    let abs_state = resolve_absolute_dir(state_dir);
+    let venv_dir = abs_state.join("tools").join("py-tools");
+    let venv_bin = managed_py_tools_bin_dir(&abs_state);
+    let py = ["python3", "python"]
+        .into_iter()
+        .find(|b| binary_exists_on_path(b))
+        .ok_or_else(|| format!("python3/python not found on PATH to auto-bootstrap {bin}"))?;
+
+    if !venv_bin.is_dir() {
+        let o = tokio::process::Command::new(py)
+            .args(["-m", "venv"])
+            .arg(&venv_dir)
+            .output()
+            .await
+            .map_err(|e| format!("py-tools venv spawn error: {e}"))?;
+        if !o.status.success() {
+            return Err(format!(
+                "{py} -m venv failed: {}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            ));
+        }
+    }
+    let venv_py = venv_bin.join(if cfg!(windows) {
+        "python.exe"
+    } else {
+        "python"
+    });
+    let po = tokio::process::Command::new(&venv_py)
+        .args([
+            "-m",
+            "pip",
+            "install",
+            "--disable-pip-version-check",
+            "--no-input",
+            "--quiet",
+            pip_pkg,
+        ])
+        .output()
+        .await
+        .map_err(|e| format!("pip install {pip_pkg} spawn error: {e}"))?;
+    if po.status.success() && venv_bin.join(exe_name(bin)).is_file() {
+        Ok(Some(resolve_absolute_dir(&venv_bin)))
+    } else {
+        Err(format!(
+            "pip install {pip_pkg} exited {:?}: {}",
+            po.status.code(),
+            String::from_utf8_lossy(&po.stderr).trim()
+        ))
+    }
+}
+
+/// Unified cross-platform pre-flight binary guardrail:
+/// - Checks host `PATH`, RepoForge's managed `<state_dir>/tools/*`, and `~/.local/bin`/`~/.cargo/bin`.
+/// - Auto-bootstraps `uv`, `zig` (`0.16.0`), `yt-dlp`, and `whisper` into `<state_dir>/tools/` with zero host pollution.
+/// - Fails closed with an actionable message for system/kernel binaries (`git`, `cargo`, `node`, `ffmpeg`, `swift`, `podman|docker`).
+pub async fn ensure_preflight_binary(
+    bin: &str,
+    state_dir: &Path,
+    host_os: HostOs,
+) -> Result<Option<PathBuf>, String> {
+    if binary_exists_on_path(bin) {
+        return Ok(None);
+    }
+    if let Some(dir) = find_managed_or_user_bin_dir(bin, state_dir) {
+        return Ok(Some(dir));
+    }
+    match bin {
+        "uv" => ensure_uv_available(state_dir, host_os).await,
+        "zig" => ensure_zig_available(state_dir, host_os).await,
+        "yt-dlp" => ensure_python_cli_tool("yt-dlp", "yt-dlp", state_dir).await,
+        "whisper" => ensure_python_cli_tool("whisper", "openai-whisper", state_dir).await,
+        _ => Err("not found on PATH or user-local tool dirs".to_string()),
+    }
+}
+
 pub async fn execute_manifest(
     manifest: &RepoManifest,
     raw_manifest_bytes: &[u8],
@@ -359,18 +601,26 @@ pub async fn execute_manifest(
         );
     }
 
-    // 2. Preflight binary & OCI runtime check (with cross-platform `uv` auto-bootstrap guardrail)
+    // 2. Preflight binary & OCI runtime check (with unified cross-platform auto-bootstrap guardrail)
     let mut missing_bins = Vec::new();
     let mut extra_path_dirs: Vec<PathBuf> = Vec::new();
+    let mut resolved_zig_bin: Option<PathBuf> = None;
     for bin in &manifest.preflight_binaries {
-        if bin == "uv" {
-            match ensure_uv_available(state_dir, host_os).await {
-                Ok(Some(uv_dir)) => extra_path_dirs.push(uv_dir),
-                Ok(None) => {}
-                Err(reason) => missing_bins.push(format!("uv (auto-bootstrap failed: {reason})")),
+        match ensure_preflight_binary(bin, state_dir, host_os).await {
+            Ok(Some(dir)) => {
+                if bin == "zig" {
+                    resolved_zig_bin = Some(dir.join(exe_name("zig")));
+                }
+                extra_path_dirs.push(dir);
             }
-        } else if !binary_exists_on_path(bin) {
-            missing_bins.push(bin.clone());
+            Ok(None) => {}
+            Err(reason) => {
+                if matches!(bin.as_str(), "uv" | "zig" | "yt-dlp" | "whisper") {
+                    missing_bins.push(format!("{bin} (auto-bootstrap failed: {reason})"));
+                } else {
+                    missing_bins.push(bin.clone());
+                }
+            }
         }
     }
     if manifest.adapter == AdapterKind::Container && detect_container_runtime(host_os).is_none() {
@@ -433,6 +683,9 @@ pub async fn execute_manifest(
     let proxy_url = format!("http://{}", proxy.addr);
     let mut extra_env = recipes::build_language_env(manifest.adapter, &sandbox.paths, &proxy_url);
     prepend_dirs_to_path(&mut extra_env, &extra_path_dirs);
+    if let Some(zig_bin) = resolved_zig_bin {
+        extra_env.insert("ZIG".to_string(), zig_bin.display().to_string());
+    }
 
     let mut verdict = Verdict::Pass;
     let mut summary = format!(
@@ -652,6 +905,34 @@ mod tests {
         let card = execute_manifest(&m, b"fixture", tmp.path(), HostOs::current()).await;
         assert_eq!(card.verdict, Verdict::Pass);
         assert_eq!(card.rubric.grade, "A");
+    }
+
+    #[test]
+    fn zig_guardrail_url_and_managed_discovery_are_cross_platform() {
+        let linux_url = zig_download_url(HostOs::Linux, "x86_64").unwrap();
+        assert_eq!(
+            linux_url,
+            "https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz"
+        );
+        let mac_url = zig_download_url(HostOs::Macos, "aarch64").unwrap();
+        assert_eq!(
+            mac_url,
+            "https://ziglang.org/download/0.16.0/zig-aarch64-macos-0.16.0.tar.xz"
+        );
+        let win_url = zig_download_url(HostOs::Windows, "x86_64").unwrap();
+        assert_eq!(
+            win_url,
+            "https://ziglang.org/download/0.16.0/zig-x86_64-windows-0.16.0.zip"
+        );
+
+        let tmp = tempdir().unwrap();
+        let zdir = managed_zig_dir(tmp.path());
+        std::fs::create_dir_all(&zdir).unwrap();
+        std::fs::write(zdir.join(exe_name("zig")), "#!/bin/sh\necho 0.16.0\n").unwrap();
+        let found = find_managed_or_user_bin_dir("zig", tmp.path())
+            .expect("should discover managed zig binary");
+        assert!(found.is_absolute());
+        assert!(found.join(exe_name("zig")).is_file());
     }
 
     #[tokio::test]

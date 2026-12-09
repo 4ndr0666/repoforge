@@ -127,6 +127,16 @@ pub fn build_language_env(
         paths.xdg_cache.join("corepack").display().to_string(),
     );
 
+    // Zig cache isolated inside sandbox (prevents host ~/.cache/zig writes during build.rs)
+    env.insert(
+        "ZIG_GLOBAL_CACHE_DIR".to_string(),
+        paths.xdg_cache.join("zig-global").display().to_string(),
+    );
+    env.insert(
+        "ZIG_LOCAL_CACHE_DIR".to_string(),
+        paths.xdg_cache.join("zig-local").display().to_string(),
+    );
+
     // Rust (Cargo isolated inside sandbox; Rustup reuses host installed toolchain)
     env.insert(
         "CARGO_HOME".to_string(),
@@ -525,15 +535,24 @@ impl LiveTrySession {
 
         let mut missing = Vec::new();
         let mut extra_path_dirs: Vec<PathBuf> = Vec::new();
+        let mut resolved_zig_bin: Option<PathBuf> = None;
         for bin in &manifest.preflight_binaries {
-            if bin == "uv" {
-                match crate::ensure_uv_available(state_dir, host_os).await {
-                    Ok(Some(uv_dir)) => extra_path_dirs.push(uv_dir),
-                    Ok(None) => {}
-                    Err(reason) => missing.push(format!("uv (auto-bootstrap failed: {reason})")),
+            match crate::ensure_preflight_binary(bin, state_dir, host_os).await {
+                Ok(Some(dir)) => {
+                    if bin == "zig" {
+                        let zname = if cfg!(windows) { "zig.exe" } else { "zig" };
+                        resolved_zig_bin = Some(dir.join(zname));
+                    }
+                    extra_path_dirs.push(dir);
                 }
-            } else if !crate::binary_exists_on_path(bin) {
-                missing.push(bin.clone());
+                Ok(None) => {}
+                Err(reason) => {
+                    if matches!(bin.as_str(), "uv" | "zig" | "yt-dlp" | "whisper") {
+                        missing.push(format!("{bin} (auto-bootstrap failed: {reason})"));
+                    } else {
+                        missing.push(bin.clone());
+                    }
+                }
             }
         }
         if manifest.adapter == AdapterKind::Container
@@ -570,6 +589,9 @@ impl LiveTrySession {
                 .join(if cfg!(windows) { "Scripts" } else { "bin" });
         extra_path_dirs.insert(0, venv_bin);
         crate::prepend_dirs_to_path(&mut extra_env, &extra_path_dirs);
+        if let Some(zig_bin) = resolved_zig_bin {
+            extra_env.insert("ZIG".to_string(), zig_bin.display().to_string());
+        }
 
         if manifest.adapter == AdapterKind::ReferenceOnly {
             let repo_git = format!("{}.git", manifest.repo_url.trim_end_matches(".git"));
