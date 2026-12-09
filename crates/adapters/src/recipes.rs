@@ -288,6 +288,97 @@ fn format_modified(meta: &fs::Metadata) -> String {
         .unwrap_or_else(|| "—".to_string())
 }
 
+fn detect_python_recipe(work_dir: &Path) -> Option<(&'static str, String)> {
+    if work_dir.join("pyproject.toml").is_file() {
+        Some((
+            "uv pip install (Python)",
+            "uv venv --clear \"$VIRTUAL_ENV\" && uv pip install -e .".to_string(),
+        ))
+    } else if work_dir.join("requirements.txt").is_file() {
+        Some((
+            "uv pip install (requirements.txt)",
+            "uv venv --clear \"$VIRTUAL_ENV\" && uv pip install -r requirements.txt".to_string(),
+        ))
+    } else {
+        None
+    }
+}
+
+fn detect_node_recipe(work_dir: &Path) -> Option<(&'static str, String)> {
+    if work_dir.join("package-lock.json").is_file() {
+        Some((
+            "npm ci (Node.js)",
+            "npm ci --no-audit --no-fund".to_string(),
+        ))
+    } else if work_dir.join("package.json").is_file() {
+        Some((
+            "npm install (Node.js)",
+            "npm install --no-audit --no-fund".to_string(),
+        ))
+    } else {
+        None
+    }
+}
+
+fn detect_rust_recipe(work_dir: &Path) -> Option<(&'static str, String)> {
+    if work_dir.join("Cargo.toml").is_file() {
+        Some(("cargo check (Rust)", "cargo check".to_string()))
+    } else {
+        None
+    }
+}
+
+fn detect_container_recipe(work_dir: &Path) -> Option<(&'static str, String)> {
+    if work_dir.join("Dockerfile").is_file()
+        || work_dir.join("docker-compose.yml").is_file()
+        || work_dir.join("compose.yaml").is_file()
+    {
+        Some((
+            "container inspect (Podman/Docker)",
+            "ls -la Dockerfile* *compose* 2>/dev/null; echo 'Container files ready; run podman/docker build in sandbox terminal.'".to_string(),
+        ))
+    } else {
+        None
+    }
+}
+
+/// Adapter-aware dependency check so hybrid repos (e.g., `uv_python` repos that also contain a
+/// `package.json` for a sub-demo or browser helper) check the manifest's primary runtime first.
+pub fn check_deps_installed_for_adapter(
+    adapter: AdapterKind,
+    work_dir: &Path,
+    sandbox_root: &Path,
+) -> bool {
+    match adapter {
+        AdapterKind::ReferenceOnly | AdapterKind::Container => true,
+        AdapterKind::UvPython => {
+            if work_dir.join("pyproject.toml").is_file()
+                || work_dir.join("requirements.txt").is_file()
+            {
+                sandbox_root.join("venv").is_dir()
+            } else {
+                check_deps_installed(work_dir, sandbox_root)
+            }
+        }
+        AdapterKind::NodeEphemeral => {
+            if work_dir.join("package-lock.json").is_file()
+                || work_dir.join("package.json").is_file()
+            {
+                work_dir.join("node_modules").is_dir()
+            } else {
+                check_deps_installed(work_dir, sandbox_root)
+            }
+        }
+        AdapterKind::NativeGuarded | AdapterKind::AgentSkill => {
+            if work_dir.join("Cargo.toml").is_file() {
+                sandbox_root.join("target").is_dir()
+            } else {
+                check_deps_installed(work_dir, sandbox_root)
+            }
+        }
+    }
+}
+
 /// Check whether detected language dependencies are already installed inside this sandbox.
 /// Returns `true` when no local dependency recipe is required (e.g., reference-only or container).
 pub fn check_deps_installed(work_dir: &Path, sandbox_root: &Path) -> bool {
@@ -304,40 +395,40 @@ pub fn check_deps_installed(work_dir: &Path, sandbox_root: &Path) -> bool {
     }
 }
 
-pub fn detect_install_recipe_for_dir(work_dir: &Path) -> Option<(&'static str, String)> {
-    if work_dir.join("package-lock.json").is_file() {
-        Some((
-            "npm ci (Node.js)",
-            "npm ci --no-audit --no-fund".to_string(),
-        ))
-    } else if work_dir.join("package.json").is_file() {
-        Some((
-            "npm install (Node.js)",
-            "npm install --no-audit --no-fund".to_string(),
-        ))
-    } else if work_dir.join("pyproject.toml").is_file() {
-        Some((
-            "uv pip install (Python)",
-            "uv venv --clear \"$VIRTUAL_ENV\" && uv pip install -e .".to_string(),
-        ))
-    } else if work_dir.join("requirements.txt").is_file() {
-        Some((
-            "uv pip install (requirements.txt)",
-            "uv venv --clear \"$VIRTUAL_ENV\" && uv pip install -r requirements.txt".to_string(),
-        ))
-    } else if work_dir.join("Cargo.toml").is_file() {
-        Some(("cargo check (Rust)", "cargo check".to_string()))
-    } else if work_dir.join("Dockerfile").is_file()
-        || work_dir.join("docker-compose.yml").is_file()
-        || work_dir.join("compose.yaml").is_file()
-    {
-        Some((
-            "container inspect (Podman/Docker)",
-            "ls -la Dockerfile* *compose* 2>/dev/null; echo 'Container files ready; run podman/docker build in sandbox terminal.'".to_string(),
-        ))
-    } else {
-        None
+/// Adapter-aware install recipe selector: prioritizes the manifest's declared `AdapterKind`
+/// before falling back to generic file inspection, preventing hybrid repos like `PixelRAG`
+/// (`adapter = "uv_python"` with a helper `package-lock.json`) from invoking `npm ci` against
+/// a Python-only egress allowlist.
+pub fn detect_install_recipe_for_adapter(
+    adapter: AdapterKind,
+    work_dir: &Path,
+) -> Option<(&'static str, String)> {
+    match adapter {
+        AdapterKind::ReferenceOnly => None,
+        AdapterKind::UvPython => detect_python_recipe(work_dir)
+            .or_else(|| detect_node_recipe(work_dir))
+            .or_else(|| detect_rust_recipe(work_dir))
+            .or_else(|| detect_container_recipe(work_dir)),
+        AdapterKind::NodeEphemeral => detect_node_recipe(work_dir)
+            .or_else(|| detect_python_recipe(work_dir))
+            .or_else(|| detect_rust_recipe(work_dir))
+            .or_else(|| detect_container_recipe(work_dir)),
+        AdapterKind::Container => detect_container_recipe(work_dir)
+            .or_else(|| detect_python_recipe(work_dir))
+            .or_else(|| detect_node_recipe(work_dir))
+            .or_else(|| detect_rust_recipe(work_dir)),
+        AdapterKind::NativeGuarded | AdapterKind::AgentSkill => detect_rust_recipe(work_dir)
+            .or_else(|| detect_python_recipe(work_dir))
+            .or_else(|| detect_node_recipe(work_dir))
+            .or_else(|| detect_container_recipe(work_dir)),
     }
+}
+
+pub fn detect_install_recipe_for_dir(work_dir: &Path) -> Option<(&'static str, String)> {
+    detect_node_recipe(work_dir)
+        .or_else(|| detect_python_recipe(work_dir))
+        .or_else(|| detect_rust_recipe(work_dir))
+        .or_else(|| detect_container_recipe(work_dir))
 }
 
 fn list_top_level(dir: &Path) -> Vec<String> {
@@ -475,9 +566,14 @@ impl LiveTrySession {
         );
 
         let top_level_files = list_top_level(&sandbox.paths.work_dir);
-        let detected_recipe = detect_install_recipe_for_dir(&sandbox.paths.work_dir)
-            .map(|(label, _)| label.to_string());
-        let deps_installed = check_deps_installed(&sandbox.paths.work_dir, &sandbox.paths.root);
+        let detected_recipe =
+            detect_install_recipe_for_adapter(manifest.adapter, &sandbox.paths.work_dir)
+                .map(|(label, _)| label.to_string());
+        let deps_installed = check_deps_installed_for_adapter(
+            manifest.adapter,
+            &sandbox.paths.work_dir,
+            &sandbox.paths.root,
+        );
         let snap = proxy.snapshot();
 
         let info = TrySessionInfo {
@@ -577,9 +673,10 @@ impl LiveTrySession {
                 .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         });
 
-        let detected_recipe =
-            detect_install_recipe_for_dir(&base).map(|(label, _)| label.to_string());
-        let deps_installed = check_deps_installed(&base, &self.sandbox.paths.root);
+        let detected_recipe = detect_install_recipe_for_adapter(self.info.adapter, &base)
+            .map(|(label, _)| label.to_string());
+        let deps_installed =
+            check_deps_installed_for_adapter(self.info.adapter, &base, &self.sandbox.paths.root);
 
         Ok(DirListing {
             cwd_rel: rel_current,
@@ -678,7 +775,8 @@ impl LiveTrySession {
 
     /// Run auto-detected per-language dependency install inside the isolated sandbox (180s timeout).
     pub async fn install_deps(&mut self) -> Result<ExecOutput, String> {
-        let Some((_label, cmd)) = detect_install_recipe_for_dir(&self.sandbox.paths.work_dir)
+        let Some((_label, cmd)) =
+            detect_install_recipe_for_adapter(self.info.adapter, &self.sandbox.paths.work_dir)
         else {
             return Err("No automated language recipe detected (no package.json, pyproject.toml, requirements.txt, Cargo.toml, or Dockerfile found).".to_string());
         };
@@ -1011,5 +1109,37 @@ mod tests {
         assert!(!check_deps_installed(&work, &root));
         fs::create_dir_all(work.join("node_modules")).unwrap();
         assert!(check_deps_installed(&work, &root));
+    }
+
+    #[test]
+    fn hybrid_uv_python_repo_prioritizes_uv_over_package_lock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("run");
+        let work = root.join("work");
+        fs::create_dir_all(&work).unwrap();
+        fs::write(work.join("package-lock.json"), "{}").unwrap();
+        fs::write(
+            work.join("pyproject.toml"),
+            "[project]\nname = 'pixelrag'\n",
+        )
+        .unwrap();
+
+        let (label, cmd) = detect_install_recipe_for_adapter(AdapterKind::UvPython, &work).unwrap();
+        assert_eq!(label, "uv pip install (Python)");
+        assert!(cmd.contains("uv venv --clear"));
+
+        // Even if node_modules exists, UvPython must still require venv/.
+        fs::create_dir_all(work.join("node_modules")).unwrap();
+        assert!(!check_deps_installed_for_adapter(
+            AdapterKind::UvPython,
+            &work,
+            &root
+        ));
+        fs::create_dir_all(root.join("venv")).unwrap();
+        assert!(check_deps_installed_for_adapter(
+            AdapterKind::UvPython,
+            &work,
+            &root
+        ));
     }
 }
