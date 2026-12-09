@@ -11,7 +11,7 @@ os_matrix = ["linux", "macos"]
 required_env_keys = []
 declared_egress_domains = ["github.com", "crates.io", "index.crates.io", "static.crates.io"]
 budget_cap_usd = 0.00
-preflight_binaries = ["git"]
+preflight_binaries = ["git", "cargo", "zig"]
 provision_cmd = ['sh', '-c', 'git init -q && git fetch --depth 1 https://github.com/ogulcancelik/herdr.git fc0f99a5c54e40e60270c4f91c20ebaef03bb924 && git checkout -q FETCH_HEAD']
 smoke_probe_cmd = ['sh', '-c', 'test "$(git rev-parse HEAD)" = "fc0f99a5c54e40e60270c4f91c20ebaef03bb924" && test -n "$(ls -A)"']
 notes = "Multi-agent terminal pane manager"

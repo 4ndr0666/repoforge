@@ -80,6 +80,14 @@ pub fn build_language_env(
     env.insert("HTTPS_PROXY".to_string(), proxy_url.to_string());
     env.insert("http_proxy".to_string(), proxy_url.to_string());
     env.insert("https_proxy".to_string(), proxy_url.to_string());
+    env.insert(
+        "NO_PROXY".to_string(),
+        "127.0.0.1,localhost,::1".to_string(),
+    );
+    env.insert(
+        "no_proxy".to_string(),
+        "127.0.0.1,localhost,::1".to_string(),
+    );
     env.insert("REPOFORGE_ADAPTER".to_string(), format!("{adapter:?}"));
 
     // Python (uv / pip) isolated inside sandbox
@@ -232,6 +240,22 @@ pub struct LiveTrySession {
     extra_env: BTreeMap<String, String>,
     state_dir: PathBuf,
     host_os: HostOs,
+}
+
+/// Truncate long command output while preserving the head (~1 KB) and the full tail
+/// so compiler/test errors at the end of verbose build logs are never clipped off.
+pub fn truncate_preserve_tail(text: &str, max_chars: usize) -> String {
+    let total = text.chars().count();
+    if total <= max_chars || max_chars < 256 {
+        return text.chars().take(max_chars).collect();
+    }
+    let head_len = (max_chars / 8).clamp(512, 1024);
+    let marker_reserve = 64;
+    let tail_len = max_chars.saturating_sub(head_len + marker_reserve);
+    let omitted = total.saturating_sub(head_len + tail_len);
+    let head: String = text.chars().take(head_len).collect();
+    let tail: String = text.chars().skip(total - tail_len).collect();
+    format!("{head}\n... [truncated {omitted} chars] ...\n{tail}")
 }
 
 fn format_size(bytes: u64) -> String {
@@ -589,7 +613,7 @@ impl LiveTrySession {
             .cloned()
             .unwrap_or_else(|| "$PATH".to_string());
         let isolated_shell_cmd = format!(
-            "env -i TERM=\"${{TERM:-xterm-256color}}\" HOME='{}' XDG_CONFIG_HOME='{}' XDG_DATA_HOME='{}' XDG_CACHE_HOME='{}' TMPDIR='{}' HTTP_PROXY='{}' HTTPS_PROXY='{}' PATH='{}' bash -c 'cd \"{}\" && exec bash'",
+            "env -i TERM=\"${{TERM:-xterm-256color}}\" HOME='{}' XDG_CONFIG_HOME='{}' XDG_DATA_HOME='{}' XDG_CACHE_HOME='{}' TMPDIR='{}' HTTP_PROXY='{}' HTTPS_PROXY='{}' NO_PROXY='127.0.0.1,localhost,::1' no_proxy='127.0.0.1,localhost,::1' PATH='{}' bash -c 'cd \"{}\" && exec bash'",
             sandbox.paths.home.display(),
             sandbox.paths.xdg_config.display(),
             sandbox.paths.xdg_data.display(),
@@ -761,14 +785,8 @@ impl LiveTrySession {
                 command: command.to_string(),
                 cwd_rel: cwd_rel.to_string(),
                 exit_code: out.status.code().unwrap_or(-1),
-                stdout: String::from_utf8_lossy(&out.stdout)
-                    .chars()
-                    .take(16384)
-                    .collect(),
-                stderr: String::from_utf8_lossy(&out.stderr)
-                    .chars()
-                    .take(8192)
-                    .collect(),
+                stdout: truncate_preserve_tail(&String::from_utf8_lossy(&out.stdout), 16384),
+                stderr: truncate_preserve_tail(&String::from_utf8_lossy(&out.stderr), 12288),
                 duration_ms,
                 timed_out: false,
                 observed_egress_domains: snap.observed_domains.into_iter().collect(),
@@ -1198,5 +1216,16 @@ mod tests {
         assert!(cmd.contains("uv venv --clear"));
         assert!(cmd.contains("\".[dev,test]\""));
         assert!(cmd.contains("pytest"));
+    }
+
+    #[test]
+    fn truncate_preserve_tail_keeps_compiler_error_at_end() {
+        let mut big = "Downloading crate v1.0.0\n".repeat(600);
+        big.push_str("error[E0425]: cannot find value `zig` in this scope\n");
+        let out = truncate_preserve_tail(&big, 2048);
+        assert!(out.contains("... [truncated "));
+        assert!(out.contains("Downloading crate v1.0.0"));
+        assert!(out.contains("error[E0425]: cannot find value `zig` in this scope"));
+        assert!(out.chars().count() <= 2048);
     }
 }
