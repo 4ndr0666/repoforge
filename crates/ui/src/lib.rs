@@ -1216,7 +1216,10 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
 
   /* 3LG-UI-001 §5: Cinzel Decorative on RepoForge wordmark ONLY */
   .brand-title {
+    position: relative;
+    display: inline-block;
     margin: 0;
+    padding-bottom: 6px;
     font-family: var(--font-brand);
     font-size: 31px;
     font-weight: 700;
@@ -1227,6 +1230,27 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
       0 0 2px rgba(143, 255, 255, 0.85),
       0 0 12px rgba(21, 255, 255, 0.48),
       0 2px 4px rgba(0, 0, 0, 0.9);
+  }
+
+  .brand-title::after {
+    content: "";
+    display: block;
+    position: absolute;
+    left: 0;
+    right: -22px;
+    bottom: 0;
+    height: 2px;
+    border-radius: 2px;
+    background: linear-gradient(
+      90deg,
+      rgba(143, 255, 255, 0.98) 0%,
+      rgba(21, 255, 255, 0.92) 42%,
+      rgba(21, 255, 255, 0.35) 78%,
+      rgba(21, 255, 255, 0.0) 100%
+    );
+    box-shadow:
+      0 0 6px rgba(21, 255, 255, 0.88),
+      0 0 14px rgba(21, 255, 255, 0.48);
   }
 
   .brand-sub {
@@ -1260,6 +1284,28 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
     text-shadow:
       0 0 2px rgba(143, 255, 255, 0.7),
       0 0 10px rgba(21, 255, 255, 0.36);
+  }
+
+  .deps-alert-row td {
+    padding-top: 8px !important;
+    padding-bottom: 2px !important;
+    border-bottom: none !important;
+  }
+
+  .deps-alert-text {
+    color: #ff4b78 !important;
+    font-family: var(--font-display);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    text-shadow: 0 0 8px rgba(255, 75, 120, 0.42);
+  }
+
+  .deps-val-cyan {
+    color: var(--emitter) !important;
+    font-weight: 600;
+    text-shadow: 0 0 6px rgba(21, 255, 255, 0.28);
   }
 
   .panel-slash {
@@ -2747,6 +2793,27 @@ function hideCallout() {
   wbCalloutEl.classList.add('hidden');
 }
 
+function repoShortTitle(manifestId) {
+  const s = String(manifestId || '').trim();
+  if (!s) return '';
+  const idx = s.lastIndexOf('/');
+  return idx >= 0 ? s.slice(idx + 1) : s;
+}
+
+function setHeaderActiveRepo(manifestId) {
+  if (!headerActiveRepoEl) return;
+  const title = repoShortTitle(manifestId);
+  if (!title) {
+    headerActiveRepoEl.textContent = 'SELECT A REPOSITORY SLOT';
+    headerActiveRepoEl.classList.remove('has-repo');
+    headerActiveRepoEl.title = '';
+    return;
+  }
+  headerActiveRepoEl.innerHTML = `<span class="panel-slash">//</span> ${escHtml(title)} <span class="panel-slash">//</span>`;
+  headerActiveRepoEl.classList.add('has-repo');
+  headerActiveRepoEl.title = manifestId;
+}
+
 function hideDepsToast() {
   if (rfToastEl) rfToastEl.classList.add('hidden');
 }
@@ -2900,10 +2967,7 @@ async function showWorkbenchMode(session, initialBanner) {
   }
   await loadFileManager('');
   await refreshTelemetry();
-  if (headerActiveRepoEl) {
-    headerActiveRepoEl.textContent = session.manifest_id;
-    headerActiveRepoEl.classList.add('has-repo');
-  }
+  setHeaderActiveRepo(session.manifest_id);
   const activeManifest = MANIFESTS.find(x => x.manifest_id === session.manifest_id);
   if (FM_HAS_RECIPE && !FM_DEPS_INSTALLED) {
     finishOpStatus('warn', 'READY FOR DEPENDENCIES · Click INSTALL DEPS to securely prepare this sandbox', null);
@@ -3000,11 +3064,7 @@ function selectManifest(id) {
   if (!m) return;
   renderGrid();
   activeIndEl.textContent = id;
-  if (headerActiveRepoEl) {
-    headerActiveRepoEl.textContent = m.manifest_id;
-    headerActiveRepoEl.classList.add('has-repo');
-    headerActiveRepoEl.title = m.manifest_id;
-  }
+  setHeaderActiveRepo(m.manifest_id);
   kvBodyEl.innerHTML = `
     <tr><td>Summary</td><td>${escHtml(m.notes || 'No summary in manifest')}</td></tr>
     <tr><td>Repository</td><td><div class="repo-url-cell"><button id="copy-clone-btn" class="copy-clone-btn" type="button" title="Click to copy: git clone ${escHtml(m.repo_url.endsWith('.git') ? m.repo_url : m.repo_url + '.git')}"><span>${escHtml(m.repo_url.endsWith('.git') ? m.repo_url : m.repo_url + '.git')}</span><span id="copy-clone-badge" class="copy-clone-badge">COPY CLONE</span></button><a class="repo-link" href="${escHtml(m.repo_url)}" target="_blank" rel="noopener noreferrer" title="Open repository in browser">OPEN ↗</a></div></td></tr>
@@ -3013,7 +3073,8 @@ function selectManifest(id) {
     <tr><td>OS Matrix</td><td>${escHtml(m.supported_oses.join(', '))}</td></tr>
     <tr><td>Egress Allow</td><td>${escHtml((m.declared_egress_domains || []).join(', ') || 'none')}</td></tr>
     <tr><td>Env Keys</td><td>${escHtml((m.required_env_keys || []).join(', ') || 'none')}</td></tr>
-    <tr><td>Preflight Bins</td><td>${escHtml((m.preflight_binaries || []).join(', ') || 'none')}</td></tr>
+    ${(m.preflight_binaries || []).length ? '<tr class="deps-alert-row"><td colspan="2" class="deps-alert-text">Additional Software Required</td></tr>' : ''}
+    <tr><td>Dependencies</td><td class="${(m.preflight_binaries || []).length ? 'deps-val-cyan' : ''}">${escHtml((m.preflight_binaries || []).join(', ') || 'none')}</td></tr>
     <tr><td>Budget Cap</td><td>$${Number(m.budget_cap_usd).toFixed(2)} USD</td></tr>
   `;
   runBtnEl.disabled = false;
@@ -3725,6 +3786,10 @@ mod tests {
         assert!(html_resp.contains("OPEN LIVE SANDBOX"));
         assert!(html_resp.contains("rf-toast"));
         assert!(html_resp.contains("panel-slash"));
+        assert!(html_resp.contains("Additional Software Required"));
+        assert!(html_resp.contains("deps-val-cyan"));
+        assert!(html_resp.contains("brand-title::after"));
+        assert!(html_resp.contains("repoShortTitle"));
 
         let body = r#"{"manifest_id":"unknown/repo"}"#;
         let req = format!(
