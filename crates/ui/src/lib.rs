@@ -1953,7 +1953,7 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
               </div>
               <div id="wb-telemetry" class="wb-telemetry chamfer-box">
                 <span>EGRESS: <span id="tel-egress" class="tel-val">none</span></span>
-                <span>NET: <span id="tel-req" class="tel-val">0 conn · 0 B</span></span>
+                <span>REQ: <span id="tel-req" class="tel-val">0 conn · 0 B</span></span>
                 <span>VIOLATIONS: <span id="tel-viol" class="tel-ok">0</span></span>
                 <span>SPEND: <span id="tel-spend" class="tel-val">$0.00 / $0.00</span></span>
               </div>
@@ -2656,10 +2656,11 @@ async function runWorkbenchCmd() {
       const stderrHeader = d.exit_code === 0 && !d.timed_out
         ? '\n[stderr / warnings (exit 0)]\n'
         : '\n[stderr]\n';
+      await refreshTelemetry();
       logClientDebug('RUN', d.exit_code === 0 && !d.timed_out, `${d.command} -> ${statusTag}`);
       setTerminalOutput(
         `[RUN: ${statusTag}] /${d.cwd_rel || ''} $ ${d.command}\n` +
-        `[egress: ${(d.observed_egress_domains || []).join(', ') || 'none'} | violations: ${(d.egress_violations || []).length}]\n\n` +
+        `[egress: ${(d.observed_egress_domains || []).join(', ') || 'none'} | req: ${telReqEl.textContent} | violations: ${(d.egress_violations || []).length}]\n\n` +
         `${d.stdout}${d.stderr ? stderrHeader + d.stderr : ''}`
       );
       if (d.timed_out) {
@@ -2716,10 +2717,11 @@ async function runInstallDeps(pendingAfter = null) {
         ? '\n[stderr / warnings (exit 0 — install succeeded)]\n'
         : '\n[stderr]\n';
       installedOk = d.exit_code === 0 && !d.timed_out;
+      await refreshTelemetry();
       logClientDebug('INSTALL DEPS', installedOk, `${d.command} -> ${statusTag}`);
       setTerminalOutput(
         `[INSTALL DEPS: ${statusTag}] $ ${d.command}\n` +
-        `[egress: ${(d.observed_egress_domains || []).join(', ') || 'none'} | violations: ${(d.egress_violations || []).length}]\n\n` +
+        `[egress: ${(d.observed_egress_domains || []).join(', ') || 'none'} | req: ${telReqEl.textContent} | violations: ${(d.egress_violations || []).length}]\n\n` +
         `${d.stdout}${d.stderr ? stderrHeader + d.stderr : ''}`
       );
       if (d.timed_out) {
