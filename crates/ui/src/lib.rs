@@ -1408,7 +1408,7 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
     align-items: center;
     gap: 4px;
     padding: 2px 7px;
-    font-family: var(--font-mono);
+    font-family: var(--font-data);
     font-size: 10.5px;
     border: 1px solid rgba(138, 152, 168, 0.35);
     background: rgba(8, 12, 17, 0.85);
@@ -1467,7 +1467,7 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
 
   .rubric-help-btn {
     padding: 1px 6px;
-    font-family: var(--font-mono);
+    font-family: var(--font-data);
     font-size: 9.5px;
     letter-spacing: 0.06em;
     color: var(--emitter);
@@ -1487,7 +1487,7 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
     background: #070b10;
     border: 1px solid rgba(21, 255, 255, 0.55);
     box-shadow: 0 12px 32px rgba(0, 0, 0, 0.85), 0 0 14px rgba(21, 255, 255, 0.16);
-    font-family: var(--font-mono);
+    font-family: var(--font-data);
     font-size: 11px;
     line-height: 1.5;
     color: #d6e2ec;
@@ -2100,7 +2100,7 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
     align-items: center;
     gap: 6px;
     padding: 3px 8px;
-    font-family: var(--font-mono);
+    font-family: var(--font-data);
     font-size: 11px;
     color: var(--emitter);
     background: rgba(12, 88, 96, 0.25);
@@ -2141,7 +2141,7 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
     border: 1px solid rgba(110, 175, 195, 0.35);
     border-radius: 3px;
     padding: 6px 8px;
-    font-family: var(--font-mono);
+    font-family: var(--font-data);
     font-size: 11px;
   }
   .clone-dest-input:focus {
@@ -2152,7 +2152,7 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    font-family: var(--font-mono);
+    font-family: var(--font-data);
     font-size: 10px;
     color: var(--text-secondary);
     cursor: pointer;
@@ -3394,8 +3394,7 @@ async function provisionMissingDeps(manifestId) {
       const errMsg = await res.text();
       finishPfStatus('err', `PROVISION ERROR · HTTP ${res.status}`, elapsed);
       consoleEl.className = 'console-well chamfer-box FAIL_PREFLIGHT';
-      consoleEl.textContent = `[PROVISION ERROR] HTTP ${res.status}
-${errMsg}`;
+      consoleEl.textContent = `[PROVISION ERROR] HTTP ${res.status}\n${errMsg}`;
       return;
     }
     const data = await res.json();
@@ -3414,22 +3413,27 @@ ${errMsg}`;
     );
     const lines = (data.results || []).map(r =>
       `[${r.ok ? 'OK' : 'FAIL'}] ${r.binary} (${r.mode}): ${r.message}` +
-      (r.stdout ? `
-${r.stdout.trim()}` : '') +
-      (r.stderr ? `
-${r.stderr.trim()}` : '')
+      (r.stdout ? `\n${r.stdout.trim()}` : '') +
+      (r.stderr ? `\n${r.stderr.trim()}` : '')
     );
     consoleEl.className = 'console-well chamfer-box ' + (allOk ? 'Pass' : 'FAIL_PREFLIGHT');
-    consoleEl.textContent = lines.join('
-
-') || 'All dependencies are already satisfied.';
+    consoleEl.textContent = lines.join('\n\n') || 'All dependencies are already satisfied.';
   } catch (e) {
     finishPfStatus('err', 'PROVISION ERROR · network exception', Date.now() - started);
     consoleEl.className = 'console-well chamfer-box FAIL_INSTALL';
     consoleEl.textContent = 'Provision error: ' + e;
   } finally {
     const b = document.getElementById('provision-deps-btn');
-    if (b) b.disabled = false;
+    if (b) {
+      b.disabled = false;
+      if (b.textContent === 'PROVISIONING...') {
+        if (LAST_DEP_PROBES[manifestId] && ACTIVE_ID === manifestId) {
+          renderDepProbe(LAST_DEP_PROBES[manifestId]);
+        } else {
+          b.textContent = 'INSTALL MISSING DEPS';
+        }
+      }
+    }
   }
 }
 
@@ -3517,8 +3521,7 @@ runBtnEl.addEventListener('click', async () => {
       const errMsg = await res.text();
       finishPfStatus('err', `VERIFY ERROR · HTTP ${res.status}`, elapsed);
       consoleEl.className = 'console-well chamfer-box FAIL_PREFLIGHT';
-      consoleEl.textContent = `[VERIFY ERROR] HTTP ${res.status}
-${errMsg}`;
+      consoleEl.textContent = `[VERIFY ERROR] HTTP ${res.status}\n${errMsg}`;
       return;
     }
     const d = await res.json();
@@ -3535,7 +3538,7 @@ ${errMsg}`;
     if (vUp === 'FAIL_PREFLIGHT') probeManifestDeps(targetId);
     consoleEl.className = 'console-well chamfer-box ' + (d.verdict || '');
     consoleEl.textContent =
-      `VERDICT         : ${d.verdict}   |   GRADE: ${r.grade || '?'} (${r.total ?? 0}/100)\n` +
+      `VERDICT         : ${d.verdict}   |   ${gradeLabel}\n` +
       `RUBRIC          : Setup ${r.setup_friction}/25 · OS ${r.cross_platform_parity}/20 · Egress ${r.egress_hygiene}/25 · Cost ${r.cost_transparency}/15 · Teardown ${r.clean_teardown}/15\n` +
       `COLD SETUP      : ${d.cold_setup_ms} ms   |   TEARDOWN CLEAN: ${d.teardown_diff_clean}\n` +
       `OBSERVED EGRESS : ${(d.observed_egress_domains || []).join(', ') || 'none'}\n` +
@@ -3626,12 +3629,8 @@ tryBtnEl.addEventListener('click', async () => {
       );
       consoleEl.className = 'console-well chamfer-box FAIL_PREFLIGHT';
       consoleEl.textContent = isPreflight
-        ? `[HOST PREREQ REQUIRED] ${targetId}
-${msg}
-
-Click "INSTALL MISSING DEPS" in the Dependencies row above to provision automatically across your OS.`
-        : `[TRY BLOCKED] ${targetId} (HTTP ${res.status})
-${msg}`;
+        ? `[HOST PREREQ REQUIRED] ${targetId}\n${msg}\n\nClick "INSTALL MISSING DEPS" in the Dependencies row above to provision automatically across your OS.`
+        : `[TRY BLOCKED] ${targetId} (HTTP ${res.status})\n${msg}`;
       if (isPreflight) probeManifestDeps(targetId);
     } else {
       const info = await res.json();
@@ -4028,6 +4027,11 @@ gcBtnEl.addEventListener('click', async () => {
 function buildScorecardHtml(d) {
   const r = d.rubric || {};
   const title = escHtml(d.manifest_id || 'repoforge');
+  const vUp = String(d.verdict || '').toUpperCase();
+  const isHostPrereq = vUp === 'UNSUPPORTED_OS' || vUp === 'FAIL_PREFLIGHT';
+  const gradeBadge = isHostPrereq
+    ? `GRADE ${escHtml(r.grade || 'N/A')} (HOST PREREQ)`
+    : `GRADE ${escHtml(r.grade || '?')} (${r.total ?? 0}/100)`;
   return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>RepoForge Evidence Card — ${title}</title>` +
     `<style>body{background:#080d11;color:#d6e0e3;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;padding:28px;max-width:860px;margin:0 auto;line-height:1.55}` +
     `.card{border:1px solid #15ffff;background:#0e171d;padding:22px;border-radius:6px}h1{color:#15ffff;margin:0 0 8px;font-size:20px}` +
@@ -4035,10 +4039,10 @@ function buildScorecardHtml(d) {
     `table{width:100%;border-collapse:collapse;margin:14px 0}td,th{border-bottom:1px solid #24353f;padding:7px 8px;text-align:left}` +
     `th{color:#8fa3ad;font-size:12px;text-transform:uppercase}.foot{margin-top:16px;font-size:11px;color:#8fa3ad}</style></head><body>` +
     `<div class="card"><h1>RepoForge Verification Evidence Card</h1>` +
-    `<div class="badge">${escHtml(d.verdict)} · GRADE ${escHtml(r.grade || '?')} (${r.total ?? 0}/100)</div>` +
+    `<div class="badge">${escHtml(d.verdict)} · ${gradeBadge}</div>` +
     `<table><tbody>` +
     `<tr><th>Repository</th><td>${title}</td></tr>` +
-    `<tr><th>Commit SHA</th><td>${escHtml(d.commit_sha || '')}</td></tr>` +
+    `<tr><th>Commit SHA</th><td>${escHtml(d.repo_commit_sha || d.commit_sha || '')}</td></tr>` +
     `<tr><th>Cold Setup</th><td>${escHtml(d.cold_setup_ms)} ms</td></tr>` +
     `<tr><th>Teardown Clean</th><td>${escHtml(d.teardown_diff_clean)}</td></tr>` +
     `<tr><th>Observed Egress</th><td>${escHtml((d.observed_egress_domains || []).join(', ') || 'none')}</td></tr>` +
@@ -4311,6 +4315,274 @@ Connection: close
         assert!(
             dbg_resp.contains("POST /api/try/exec"),
             "debug events should record exec 404: {dbg_resp}"
+        );
+
+        handle.abort();
+    }
+
+    #[test]
+    fn ui_embedded_html_css_js_and_routes_are_valid() {
+        let script_start = INDEX_HTML
+            .find("<script>")
+            .expect("INDEX_HTML must contain <script>")
+            + "<script>".len();
+        let script_end = INDEX_HTML[script_start..]
+            .find("</script>")
+            .expect("INDEX_HTML must contain </script>")
+            + script_start;
+        let script = &INDEX_HTML[script_start..script_end];
+
+        // 1. Pure-Rust guard: single- and double-quoted JS strings (and regexes) must never span raw newlines.
+        let mut chars = script.chars().peekable();
+        let mut line_no = 1usize;
+        let mut in_single = false;
+        let mut in_double = false;
+        let mut in_template = false;
+        let mut in_regex = false;
+        let mut in_regex_class = false;
+        let mut in_line_comment = false;
+        let mut in_block_comment = false;
+        let mut escaped = false;
+        let mut prev_non_ws = '\0';
+        while let Some(c) = chars.next() {
+            if c == '\n' {
+                assert!(
+                    !in_single && !in_double && !in_regex,
+                    "unescaped raw newline inside JS string/regex literal at script line {line_no}"
+                );
+                line_no += 1;
+                in_line_comment = false;
+                escaped = false;
+                continue;
+            }
+            if in_line_comment {
+                continue;
+            }
+            if in_block_comment {
+                if c == '*' && chars.peek() == Some(&'/') {
+                    chars.next();
+                    in_block_comment = false;
+                }
+                continue;
+            }
+            if in_single || in_double || in_template || in_regex {
+                if escaped {
+                    escaped = false;
+                    continue;
+                }
+                if c == '\\' {
+                    escaped = true;
+                    continue;
+                }
+                if in_single && c == '\'' {
+                    in_single = false;
+                    prev_non_ws = '\'';
+                } else if in_double && c == '"' {
+                    in_double = false;
+                    prev_non_ws = '"';
+                } else if in_template && c == '`' {
+                    in_template = false;
+                    prev_non_ws = '`';
+                } else if in_regex {
+                    if c == '[' {
+                        in_regex_class = true;
+                    } else if c == ']' {
+                        in_regex_class = false;
+                    } else if c == '/' && !in_regex_class {
+                        in_regex = false;
+                        prev_non_ws = '/';
+                    }
+                }
+                continue;
+            }
+            if c == '/' && chars.peek() == Some(&'/') {
+                chars.next();
+                in_line_comment = true;
+            } else if c == '/' && chars.peek() == Some(&'*') {
+                chars.next();
+                in_block_comment = true;
+            } else if c == '/'
+                && matches!(
+                    prev_non_ws,
+                    '\0' | '('
+                        | ','
+                        | '='
+                        | ':'
+                        | '['
+                        | '!'
+                        | '&'
+                        | '|'
+                        | '?'
+                        | '{'
+                        | '}'
+                        | ';'
+                        | '+'
+                        | '-'
+                        | '*'
+                        | '%'
+                )
+            {
+                in_regex = true;
+                in_regex_class = false;
+            } else if c == '\'' {
+                in_single = true;
+            } else if c == '"' {
+                in_double = true;
+            } else if c == '`' {
+                in_template = true;
+            } else if !c.is_whitespace() {
+                prev_non_ws = c;
+            }
+        }
+        assert!(
+            !in_single && !in_double && !in_template && !in_regex,
+            "unterminated JS string/template/regex literal in INDEX_HTML"
+        );
+
+        // 2. If `node` is installed, run V8 syntax check (`node --check`) on the embedded <script>.
+        if let Ok(ver) = std::process::Command::new("node").arg("--version").output() {
+            if ver.status.success() {
+                let tmp = tempdir().unwrap();
+                let js_file = tmp.path().join("repoforge_index_check.js");
+                std::fs::write(&js_file, script).unwrap();
+                let check = std::process::Command::new("node")
+                    .arg("--check")
+                    .arg(&js_file)
+                    .output()
+                    .expect("run node --check");
+                assert!(
+                    check.status.success(),
+                    "node --check failed on embedded INDEX_HTML <script>:\n{}",
+                    String::from_utf8_lossy(&check.stderr)
+                );
+            }
+        }
+
+        // 3. No undefined --font-mono token; all CSS var(--...) usages must be defined in <style>.
+        assert!(
+            !INDEX_HTML.contains("var(--font-mono)"),
+            "INDEX_HTML must use var(--font-data), not undefined var(--font-mono)"
+        );
+        let style_start = INDEX_HTML.find("<style>").unwrap() + "<style>".len();
+        let style_end = INDEX_HTML[style_start..].find("</style>").unwrap() + style_start;
+        let style = &INDEX_HTML[style_start..style_end];
+        let mut defined_vars = std::collections::HashSet::new();
+        for seg in style.split("--").skip(1) {
+            let name: String = seg
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .collect();
+            let rest = &seg[name.len()..].trim_start();
+            if !name.is_empty() && rest.starts_with(':') {
+                defined_vars.insert(format!("--{name}"));
+            }
+        }
+        for seg in INDEX_HTML.split("var(--").skip(1) {
+            let name: String = seg
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .collect();
+            let var_name = format!("--{name}");
+            assert!(
+                defined_vars.contains(&var_name),
+                "undefined CSS custom property {var_name} referenced in INDEX_HTML"
+            );
+        }
+
+        // 4. Scorecard HTML export must read `repo_commit_sha`.
+        assert!(
+            script.contains("d.repo_commit_sha"),
+            "buildScorecardHtml must read Scorecard.repo_commit_sha"
+        );
+    }
+
+    #[tokio::test]
+    async fn ui_deps_probe_and_provision_endpoints_work_and_fail_closed() {
+        let tmp = tempdir().unwrap();
+        let state_dir = tmp.path().join("state");
+        let manifest_toml = r#"
+schema_version = "1.0"
+id = "demo/deps-ui"
+name = "deps-ui"
+category = "test"
+subcategory = "reference_only"
+episode = "2026-07-10"
+repo_url = "https://github.com/demo/deps-ui"
+commit_sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+adapter = "reference_only"
+os_matrix = ["linux", "macos", "windows"]
+required_env_keys = []
+declared_egress_domains = ["github.com"]
+budget_cap_usd = 0.0
+preflight_binaries = ["git"]
+notes = "Dependency probe & provision UI test"
+"#;
+        let parsed = RepoManifest::parse_and_validate(manifest_toml).unwrap();
+        let loaded = vec![LoadedManifest {
+            disclosure: parsed.preflight_disclosure(manifest_toml.as_bytes()),
+            manifest: parsed,
+            raw_bytes: manifest_toml.as_bytes().to_vec(),
+        }];
+        let state = UiState::load(loaded, state_dir);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            axum::serve(listener, build_router(state)).await.unwrap();
+        });
+
+        // Probe valid manifest
+        let ok_body = r#"{"manifest_id":"demo/deps-ui"}"#;
+        let probe_req = format!(
+            "POST /api/deps/probe HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            ok_body.len(),
+            ok_body
+        );
+        let probe_resp = http_exchange(addr, &probe_req).await;
+        assert!(probe_resp.contains("200 OK"), "probe 200: {probe_resp}");
+        assert!(
+            probe_resp.contains("\"binary\":\"git\""),
+            "probe git: {probe_resp}"
+        );
+
+        // Probe unknown manifest -> 404
+        let bad_body = r#"{"manifest_id":"unknown/missing"}"#;
+        let bad_probe_req = format!(
+            "POST /api/deps/probe HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            bad_body.len(),
+            bad_body
+        );
+        let bad_probe_resp = http_exchange(addr, &bad_probe_req).await;
+        assert!(
+            bad_probe_resp.contains("404 Not Found"),
+            "probe 404: {bad_probe_resp}"
+        );
+
+        // Provision unknown manifest -> 404
+        let bad_prov_req = format!(
+            "POST /api/deps/provision HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            bad_body.len(),
+            bad_body
+        );
+        let bad_prov_resp = http_exchange(addr, &bad_prov_req).await;
+        assert!(
+            bad_prov_resp.contains("404 Not Found"),
+            "provision 404: {bad_prov_resp}"
+        );
+
+        // Provision already-satisfied manifest -> 200 OK with probe
+        let ok_prov_req = format!(
+            "POST /api/deps/provision HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            ok_body.len(),
+            ok_body
+        );
+        let ok_prov_resp = http_exchange(addr, &ok_prov_req).await;
+        assert!(
+            ok_prov_resp.contains("200 OK"),
+            "provision 200: {ok_prov_resp}"
+        );
+        assert!(
+            ok_prov_resp.contains("\"probe\""),
+            "provision probe: {ok_prov_resp}"
         );
 
         handle.abort();

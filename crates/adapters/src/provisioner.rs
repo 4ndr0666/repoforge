@@ -193,10 +193,7 @@ fn is_auto_bootstrap_bin(bin: &str) -> bool {
 /// Build a deterministic cross-platform install command for a system binary,
 /// following `christitustech/linutil`'s package manager matrix on Linux plus
 /// native Homebrew (macOS) and winget/choco/scoop (Windows).
-pub fn build_system_install_plan(
-    bin: &str,
-    host: &HostEnvInfo,
-) -> Option<(String, String, bool)> {
+pub fn build_system_install_plan(bin: &str, host: &HostEnvInfo) -> Option<(String, String, bool)> {
     let pm = host.package_manager.as_deref()?;
 
     match host.os.as_str() {
@@ -379,11 +376,21 @@ pub fn probe_manifest_dependencies(
 
     let missing_count = deps
         .iter()
-        .filter(|d| !matches!(d.status, DependencyStatus::Installed | DependencyStatus::AutoBootstrap))
+        .filter(|d| {
+            !matches!(
+                d.status,
+                DependencyStatus::Installed | DependencyStatus::AutoBootstrap
+            )
+        })
         .count();
     let provisionable_count = deps
         .iter()
-        .filter(|d| matches!(d.status, DependencyStatus::Provisionable | DependencyStatus::AutoBootstrap))
+        .filter(|d| {
+            matches!(
+                d.status,
+                DependencyStatus::Provisionable | DependencyStatus::AutoBootstrap
+            )
+        })
         .count();
 
     ManifestDependencyProbe {
@@ -397,11 +404,7 @@ pub fn probe_manifest_dependencies(
 }
 
 /// Authoritatively provision a single dependency across Linux, macOS, and Windows.
-pub async fn provision_dependency(
-    bin: &str,
-    state_dir: &Path,
-    host_os: HostOs,
-) -> ProvisionResult {
+pub async fn provision_dependency(bin: &str, state_dir: &Path, host_os: HostOs) -> ProvisionResult {
     let host = detect_host_env(host_os);
 
     // 1. Short-circuit if already present
@@ -633,7 +636,11 @@ async fn run_direct_shell(
     args: &[&str],
     host: HostEnvInfo,
 ) -> ProvisionResult {
-    match tokio::process::Command::new(program).args(args).output().await {
+    match tokio::process::Command::new(program)
+        .args(args)
+        .output()
+        .await
+    {
         Ok(o) if o.status.success() => ProvisionResult {
             binary: bin.to_string(),
             ok: true,
@@ -805,7 +812,11 @@ preflight_binaries = ["git"]
         let manifest = RepoManifest::parse_and_validate(raw).unwrap();
         let tmp = tempfile::tempdir().unwrap();
         let probe = probe_manifest_dependencies(&manifest, tmp.path(), HostOs::current());
-        let bins: Vec<&str> = probe.dependencies.iter().map(|d| d.binary.as_str()).collect();
+        let bins: Vec<&str> = probe
+            .dependencies
+            .iter()
+            .map(|d| d.binary.as_str())
+            .collect();
         assert!(bins.contains(&"git"));
         assert!(bins.contains(&"podman|docker"));
     }
