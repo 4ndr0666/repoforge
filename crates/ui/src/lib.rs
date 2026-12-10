@@ -1905,7 +1905,8 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 12px;
-    margin-bottom: 14px;
+    margin-top: 12px;
+    margin-bottom: 0;
   }
 
   .btn-chamfer {
@@ -2056,7 +2057,7 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
      ========================================================================= */
   .console-well {
     padding: 14px 15px;
-    min-height: 230px;
+    min-height: 170px;
     max-height: 360px;
     overflow: auto;
     font-family: var(--font-data);
@@ -2124,39 +2125,70 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
     border-radius: 2px;
     white-space: nowrap;
   }
-  .clone-bar {
+  .export-bar {
     display: flex;
-    flex-wrap: wrap;
-    align-items: center;
     gap: 8px;
-    margin-bottom: 10px;
-    padding: 8px 10px;
-    background: rgba(6, 16, 24, 0.65);
+    margin-top: 8px;
   }
-  .clone-dest-input {
-    flex: 1 1 220px;
-    min-width: 160px;
-    background: rgba(3, 10, 16, 0.85);
-    color: var(--text-primary);
-    border: 1px solid rgba(110, 175, 195, 0.35);
-    border-radius: 3px;
-    padding: 6px 8px;
-    font-family: var(--font-data);
-    font-size: 11px;
+  .dock-combined-input {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 1px 10px;
   }
-  .clone-dest-input:focus {
+  .dock-dest-input {
+    flex: 0 1 auto;
+    min-width: 130px;
+    max-width: 65%;
+    background: transparent;
+    border: none;
     outline: none;
-    border-color: var(--emitter);
+    color: var(--text-secondary);
+    font-family: var(--font-data);
+    font-size: 12.5px;
+    padding: 7px 0;
   }
-  .clone-pin-label {
+  .dock-dest-input:focus {
+    color: var(--emitter);
+  }
+  .dock-prompt-sep {
+    color: var(--emitter);
+    font-family: var(--font-data);
+    font-size: 12.5px;
+    user-select: none;
+    opacity: 0.85;
+    flex-shrink: 0;
+  }
+  .dock-cmd-input {
+    flex: 1 1 80px;
+    padding: 7px 2px;
+  }
+  .dock-pin-toggle {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
-    font-family: var(--font-data);
-    font-size: 10px;
-    color: var(--text-secondary);
-    cursor: pointer;
+    gap: 6px;
     user-select: none;
+  }
+  .dock-pin-toggle input[type="checkbox"] {
+    appearance: none;
+    -webkit-appearance: none;
+    width: 10px;
+    height: 10px;
+    margin: 0;
+    border: 1px solid var(--metal-300);
+    border-radius: 2px;
+    background: rgba(6, 12, 18, 0.9);
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .dock-pin-toggle input[type="checkbox"]:checked {
+    border-color: var(--emitter);
+    background: var(--emitter);
+    box-shadow: 0 0 6px rgba(21, 255, 255, 0.65);
+  }
+  .dock-pin-toggle.is-pinned {
+    --frame: linear-gradient(135deg, var(--emitter) 0%, #1c808c 55%, var(--emitter) 100%);
+    color: var(--emitter);
   }
   .wb-status-bar {
     display: flex;
@@ -2599,15 +2631,6 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
                   <tr><td>Status</td><td>All slots cold. Select a repository slot to inspect pre-flight permissions, run a 5-dimension Scorecard Verify, or start an isolated Try session.</td></tr>
                 </tbody>
               </table>
-              <div class="action-pair">
-                <button id="run-btn" class="btn-chamfer btn-primary" type="button" disabled>VERIFY (SCORECARD)</button>
-                <button id="try-btn" class="btn-chamfer" type="button" disabled>START TRY SESSION</button>
-              </div>
-              <div id="clone-bar" class="clone-bar chamfer-box hidden">
-                <input id="clone-dest-input" class="clone-dest-input" type="text" placeholder="~/repoforge-clones/repo" aria-label="Local clone destination path" />
-                <label class="clone-pin-label" title="Checkout the manifest's audited commit SHA instead of default branch"><input id="clone-pin-sha" type="checkbox" /> PIN SHA</label>
-                <button id="clone-btn" class="btn-ghost" type="button" disabled title="Clone this repository directly onto your local machine">CLONE TO MACHINE</button>
-              </div>
               <div id="pf-status-bar" class="wb-status-bar chamfer-box hidden">
                 <div class="wb-status-row">
                   <span id="pf-status-text">READY</span>
@@ -2634,11 +2657,15 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
                 </div>
                 <div class="wb-progress-track"><div class="wb-progress-fill"></div></div>
               </div>
-              <div id="export-bar" class="hidden" style="display:flex;gap:8px;margin-bottom:10px;">
+              <div id="console-well" class="console-well chamfer-box">Awaiting operator target selection...</div>
+              <div id="export-bar" class="export-bar hidden">
                 <button id="export-html-btn" class="btn-ghost recipe-ready" type="button" title="Download a self-contained HTML Evidence Card for this verification run">EXPORT SCORECARD (HTML)</button>
                 <button id="export-json-btn" class="btn-ghost" type="button" title="Copy the raw immutable Scorecard JSON to clipboard">COPY JSON</button>
               </div>
-              <div id="console-well" class="console-well chamfer-box">Awaiting operator target selection...</div>
+              <div class="action-pair">
+                <button id="run-btn" class="btn-chamfer btn-primary" type="button" disabled>VERIFY (SCORECARD)</button>
+                <button id="try-btn" class="btn-chamfer" type="button" disabled>START TRY SESSION</button>
+              </div>
             </div>
 
             <!-- MODE B: Live Sandbox Workbench + Navigable FILE MANAGER Drawer -->
@@ -2731,8 +2758,10 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
               <span>03 // LIVE SANDBOX WORKBENCH (INTERACTIVE TRY SESSIONS)</span>
             </div>
             <div class="dock-row">
-              <div class="shell-input-wrap chamfer-box">
-                <input id="dock-cmd-preview" class="shell-input" type="text" value="ls -la" readonly aria-label="Default sandbox command" />
+              <div class="shell-input-wrap dock-combined-input chamfer-box">
+                <input id="clone-dest-input" class="dock-dest-input" type="text" value="~/repoforge-clones/repo" placeholder="~/repoforge-clones/repo" aria-label="Local clone destination path" title="Local clone destination path (editable for CLONE TO MACHINE)" />
+                <span class="dock-prompt-sep" aria-hidden="true">$</span>
+                <input id="dock-cmd-preview" class="shell-input dock-cmd-input" type="text" value="ls -la" readonly aria-label="Default sandbox command" />
               </div>
               <button id="dock-run-preview" class="btn-chamfer btn-primary btn-sm" type="button" disabled>RUN</button>
             </div>
@@ -2740,6 +2769,8 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
               <button class="btn-chamfer btn-primary btn-sm" type="button" disabled>OPEN TERMINAL</button>
               <button class="btn-chamfer btn-primary btn-sm" type="button" disabled>COPY SHELL CMD</button>
               <button class="btn-chamfer btn-destructive btn-sm" type="button" disabled>DESTROY SESSION</button>
+              <label id="clone-pin-label" class="btn-chamfer btn-sm dock-pin-toggle" title="Checkout the manifest's audited commit SHA instead of default branch"><input id="clone-pin-sha" type="checkbox" /><span>PIN SHA</span></label>
+              <button id="clone-btn" class="btn-chamfer btn-sm" type="button" disabled title="Clone this repository directly onto your local machine">CLONE TO MACHINE</button>
             </div>
           </div>
         </aside>
@@ -2833,10 +2864,19 @@ const wbStatusBarEl = document.getElementById('wb-status-bar');
 const pfStatusBarEl = document.getElementById('pf-status-bar');
 const pfStatusTextEl = document.getElementById('pf-status-text');
 const pfStatusTimerEl = document.getElementById('pf-status-timer');
-const cloneBarEl = document.getElementById('clone-bar');
 const cloneDestInputEl = document.getElementById('clone-dest-input');
+const clonePinLabelEl = document.getElementById('clone-pin-label');
 const clonePinShaEl = document.getElementById('clone-pin-sha');
 const cloneBtnEl = document.getElementById('clone-btn');
+function syncCloneDestWidth() {
+  const len = (cloneDestInputEl.value || cloneDestInputEl.placeholder || '').length;
+  cloneDestInputEl.size = Math.max(18, Math.min(48, len + 1));
+}
+cloneDestInputEl.addEventListener('input', syncCloneDestWidth);
+clonePinShaEl.addEventListener('change', () => {
+  clonePinLabelEl.classList.toggle('is-pinned', clonePinShaEl.checked);
+});
+syncCloneDestWidth();
 let PF_TIMER_HANDLE = null;
 const wbStatusTextEl = document.getElementById('wb-status-text');
 const wbStatusTimerEl = document.getElementById('wb-status-timer');
@@ -3469,9 +3509,9 @@ function selectManifest(id) {
   runBtnEl.disabled = false;
   tryBtnEl.disabled = false;
   cloneBtnEl.disabled = false;
-  cloneBarEl.classList.remove('hidden');
   const repoSlug = (m.manifest_id.split('/').pop() || 'repo').replace(/[^a-zA-Z0-9._-]/g, '_');
   cloneDestInputEl.value = `~/repoforge-clones/${repoSlug}`;
+  syncCloneDestWidth();
   const copyCloneBtn = document.getElementById('copy-clone-btn');
   const copyCloneBadge = document.getElementById('copy-clone-badge');
   if (copyCloneBtn) {
@@ -4541,6 +4581,60 @@ Connection: close
         assert!(
             pos_brief_btn > pos_toolbar,
             "REPO ACTIONS button (#fm-brief-btn) must be placed in bottom wb-toolbar"
+        );
+
+        // 6. Section 02 pre-flight order: kv-table -> pf-status-bar -> console-well -> action-pair.
+        let pos_kv = INDEX_HTML
+            .find(r#"id="kv-table""#)
+            .expect("kv-table present");
+        let pos_pf_status = INDEX_HTML
+            .find(r#"id="pf-status-bar""#)
+            .expect("pf-status-bar present");
+        let pos_console = INDEX_HTML
+            .find(r#"id="console-well""#)
+            .expect("console-well present");
+        let pos_action_pair = INDEX_HTML
+            .find(r#"class="action-pair""#)
+            .expect("action-pair present");
+        assert!(
+            pos_kv < pos_pf_status,
+            "kv-table must appear above pf-status-bar"
+        );
+        assert!(
+            pos_pf_status < pos_console,
+            "pf-status-bar must appear above console-well"
+        );
+        assert!(
+            pos_console < pos_action_pair,
+            "console-well must appear above action-pair (VERIFY / START TRY SESSION)"
+        );
+
+        // 7. Section 03 preflight-dock order: clone-dest-input inline with dock-cmd-preview, PIN SHA + CLONE TO MACHINE in dock-btns.
+        let pos_dock = INDEX_HTML
+            .find(r#"id="preflight-dock""#)
+            .expect("preflight-dock present");
+        let pos_clone_dest = INDEX_HTML
+            .find(r#"id="clone-dest-input""#)
+            .expect("clone-dest-input present");
+        let pos_dock_cmd = INDEX_HTML
+            .find(r#"id="dock-cmd-preview""#)
+            .expect("dock-cmd-preview present");
+        let pos_clone_pin = INDEX_HTML
+            .find(r#"id="clone-pin-sha""#)
+            .expect("clone-pin-sha present");
+        let pos_clone_btn = INDEX_HTML
+            .find(r#"id="clone-btn""#)
+            .expect("clone-btn present");
+        assert!(
+            pos_dock < pos_clone_dest
+                && pos_clone_dest < pos_dock_cmd
+                && pos_dock_cmd < pos_clone_pin
+                && pos_clone_pin < pos_clone_btn,
+            "clone destination, PIN SHA, and CLONE TO MACHINE must live inside #preflight-dock in order"
+        );
+        assert!(
+            !INDEX_HTML.contains("clone-bar"),
+            "legacy #clone-bar / .clone-bar must be removed with zero dead code"
         );
     }
 
