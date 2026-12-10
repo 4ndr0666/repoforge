@@ -143,6 +143,26 @@ pub struct TelemetryResponse {
     pub bytes_transferred: u64,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct CloneRequest {
+    pub manifest_id: String,
+    #[serde(default)]
+    pub destination: Option<String>,
+    #[serde(default)]
+    pub checkout_pinned_sha: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CloneResponse {
+    pub manifest_id: String,
+    pub clone_url: String,
+    pub destination: String,
+    pub checked_out_sha: Option<String>,
+    pub duration_ms: u64,
+    pub stdout: String,
+    pub stderr: String,
+}
+
 pub fn load_manifests_from_dir(dir: &Path) -> Vec<LoadedManifest> {
     let mut loaded = Vec::new();
     let Ok(entries) = fs::read_dir(dir) else {
@@ -237,6 +257,7 @@ pub fn build_router(state: UiState) -> Router {
         .route("/api/acknowledgements", get(list_acks))
         .route("/api/acknowledge", post(post_ack))
         .route("/api/verify", post(post_verify))
+        .route("/api/clone", post(post_clone))
         .route("/api/sessions", get(list_sessions))
         .route("/api/try/start", post(post_try_start))
         .route("/api/try/ls", post(post_try_ls))
@@ -764,6 +785,212 @@ async fn post_gc(State(state): State<UiState>) -> Result<Json<GcReport>, (Status
                 e.to_string(),
             );
             Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+        }
+    }
+}
+
+fn resolve_clone_destination(
+    manifest_id: &str,
+    requested: Option<&str>,
+) -> Result<PathBuf, String> {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    let raw = requested.map(str::trim).filter(|s| !s.is_empty());
+    let path = match raw {
+        Some(r) => {
+            if let Some(rest) = r.strip_prefix("~/").or_else(|| r.strip_prefix("~\\")) {
+                let h =
+                    home.ok_or_else(|| "Cannot expand '~': HOME/USERPROFILE not set".to_string())?;
+                h.join(rest)
+            } else if r == "~" {
+                home.ok_or_else(|| "Cannot expand '~': HOME/USERPROFILE not set".to_string())?
+            } else {
+                PathBuf::from(r)
+            }
+        }
+        None => {
+            let repo_name = manifest_id
+                .rsplit('/')
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("repo");
+            let base = home
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+            base.join("repoforge-clones").join(repo_name)
+        }
+    };
+    Ok(path)
+}
+
+async fn post_clone(
+    State(state): State<UiState>,
+    Json(req): Json<CloneRequest>,
+) -> Result<Json<CloneResponse>, (StatusCode, String)> {
+    let started = std::time::Instant::now();
+    let Some(manifest) = state
+        .manifests
+        .iter()
+        .find(|m| m.manifest.id == req.manifest_id)
+        .map(|m| m.manifest.clone())
+    else {
+        let msg = format!("unknown manifest '{}'", req.manifest_id);
+        state.record_debug(
+            "POST /api/clone",
+            None,
+            false,
+            StatusCode::NOT_FOUND,
+            started.elapsed().as_millis() as u64,
+            None,
+            msg.clone(),
+        );
+        return Err((StatusCode::NOT_FOUND, msg));
+    };
+
+    let dest = resolve_clone_destination(&manifest.id, req.destination.as_deref())
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+
+    if dest.exists() {
+        let non_empty = std::fs::read_dir(&dest)
+            .map(|mut rd| rd.next().is_some())
+            .unwrap_or(true);
+        if non_empty {
+            let msg = format!(
+                "Destination already exists and is not empty: {}. Pick a new path or remove it first.",
+                dest.display()
+            );
+            state.record_debug(
+                "POST /api/clone",
+                None,
+                false,
+                StatusCode::CONFLICT,
+                started.elapsed().as_millis() as u64,
+                None,
+                msg.clone(),
+            );
+            return Err((StatusCode::CONFLICT, msg));
+        }
+    }
+
+    if let Some(parent) = dest.parent() {
+        if let Err(e) = std::fs::create_dir_all(parent) {
+            let msg = format!(
+                "Failed to create parent directory {}: {e}",
+                parent.display()
+            );
+            state.record_debug(
+                "POST /api/clone",
+                None,
+                false,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                started.elapsed().as_millis() as u64,
+                None,
+                msg.clone(),
+            );
+            return Err((StatusCode::INTERNAL_SERVER_ERROR, msg));
+        }
+    }
+
+    let clone_url = if manifest.repo_url.ends_with(".git") {
+        manifest.repo_url.clone()
+    } else {
+        format!("{}.git", manifest.repo_url)
+    };
+    let dest_clone = dest.clone();
+    let url_clone = clone_url.clone();
+    let pin_sha = if req.checkout_pinned_sha {
+        Some(manifest.commit_sha.clone())
+    } else {
+        None
+    };
+
+    let res = tokio::task::spawn_blocking(
+        move || -> Result<(String, String, Option<String>), String> {
+            let out = std::process::Command::new("git")
+                .args(["clone", "--progress", &url_clone])
+                .arg(&dest_clone)
+                .output()
+                .map_err(|e| format!("Failed to invoke git clone: {e}"))?;
+            let mut stdout = String::from_utf8_lossy(&out.stdout).to_string();
+            let mut stderr = String::from_utf8_lossy(&out.stderr).to_string();
+            if !out.status.success() {
+                return Err(format!(
+                    "git clone failed (exit {}):\n{}{}",
+                    out.status.code().unwrap_or(-1),
+                    stdout,
+                    stderr
+                ));
+            }
+            let mut checked_out = None;
+            if let Some(sha) = pin_sha {
+                let co = std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&dest_clone)
+                    .args(["checkout", &sha])
+                    .output()
+                    .map_err(|e| format!("Cloned ok, but failed to run git checkout {sha}: {e}"))?;
+                if !co.stdout.is_empty() {
+                    stdout.push_str(&String::from_utf8_lossy(&co.stdout));
+                }
+                if !co.stderr.is_empty() {
+                    stderr.push_str(&String::from_utf8_lossy(&co.stderr));
+                }
+                if !co.status.success() {
+                    return Err(format!(
+                        "Cloned to {}, but git checkout {} failed (exit {}):\n{}",
+                        dest_clone.display(),
+                        sha,
+                        co.status.code().unwrap_or(-1),
+                        stderr
+                    ));
+                }
+                checked_out = Some(sha);
+            }
+            Ok((stdout, stderr, checked_out))
+        },
+    )
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("clone task panicked: {e}"),
+        )
+    })?;
+
+    let elapsed = started.elapsed().as_millis() as u64;
+    match res {
+        Ok((stdout, stderr, checked_out_sha)) => {
+            let dest_str = dest.display().to_string();
+            state.record_debug(
+                "POST /api/clone",
+                None,
+                true,
+                StatusCode::OK,
+                elapsed,
+                Some(0),
+                format!("{} -> {}", manifest.id, dest_str),
+            );
+            Ok(Json(CloneResponse {
+                manifest_id: manifest.id,
+                clone_url,
+                destination: dest_str,
+                checked_out_sha,
+                duration_ms: elapsed,
+                stdout,
+                stderr,
+            }))
+        }
+        Err(msg) => {
+            state.record_debug(
+                "POST /api/clone",
+                None,
+                false,
+                StatusCode::BAD_GATEWAY,
+                elapsed,
+                Some(1),
+                msg.clone(),
+            );
+            Err((StatusCode::BAD_GATEWAY, msg))
         }
     }
 }
@@ -1511,6 +1738,75 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
     overflow: hidden;
   }
 
+  .repo-url-cell {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .copy-clone-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 8px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--emitter);
+    background: rgba(12, 88, 96, 0.25);
+    border: 1px solid rgba(56, 232, 240, 0.45);
+    border-radius: 3px;
+    cursor: pointer;
+    transition: background 120ms ease, border-color 120ms ease;
+    word-break: break-all;
+    text-align: left;
+  }
+  .copy-clone-btn:hover {
+    background: rgba(56, 232, 240, 0.18);
+    border-color: var(--emitter);
+  }
+  .copy-clone-badge {
+    font-size: 10px;
+    letter-spacing: 0.06em;
+    color: var(--text-primary);
+    background: rgba(56, 232, 240, 0.2);
+    padding: 1px 5px;
+    border-radius: 2px;
+    white-space: nowrap;
+  }
+  .clone-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 10px;
+    padding: 8px 10px;
+    background: rgba(6, 16, 24, 0.65);
+  }
+  .clone-dest-input {
+    flex: 1 1 220px;
+    min-width: 160px;
+    background: rgba(3, 10, 16, 0.85);
+    color: var(--text-primary);
+    border: 1px solid rgba(110, 175, 195, 0.35);
+    border-radius: 3px;
+    padding: 6px 8px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+  }
+  .clone-dest-input:focus {
+    outline: none;
+    border-color: var(--emitter);
+  }
+  .clone-pin-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text-secondary);
+    cursor: pointer;
+    user-select: none;
+  }
   .wb-status-bar {
     display: flex;
     flex-direction: column;
@@ -1935,6 +2231,18 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
                 <button id="run-btn" class="btn-chamfer btn-primary" type="button" disabled>VERIFY (SCORECARD)</button>
                 <button id="try-btn" class="btn-chamfer" type="button" disabled>START TRY SESSION</button>
               </div>
+              <div id="clone-bar" class="clone-bar chamfer-box hidden">
+                <input id="clone-dest-input" class="clone-dest-input" type="text" placeholder="~/repoforge-clones/repo" aria-label="Local clone destination path" />
+                <label class="clone-pin-label" title="Checkout the manifest's audited commit SHA instead of default branch"><input id="clone-pin-sha" type="checkbox" /> PIN SHA</label>
+                <button id="clone-btn" class="btn-ghost" type="button" disabled title="Clone this repository directly onto your local machine">CLONE TO MACHINE</button>
+              </div>
+              <div id="pf-status-bar" class="wb-status-bar chamfer-box hidden">
+                <div class="wb-status-row">
+                  <span id="pf-status-text">READY</span>
+                  <span id="pf-status-timer" class="wb-status-timer">IDLE</span>
+                </div>
+                <div class="wb-progress-track"><div class="wb-progress-fill"></div></div>
+              </div>
               <div id="export-bar" class="hidden" style="display:flex;gap:8px;margin-bottom:10px;">
                 <button id="export-html-btn" class="btn-ghost recipe-ready" type="button" title="Download a self-contained HTML Evidence Card for this verification run">EXPORT SCORECARD (HTML)</button>
                 <button id="export-json-btn" class="btn-ghost" type="button" title="Copy the raw immutable Scorecard JSON to clipboard">COPY JSON</button>
@@ -2121,6 +2429,14 @@ const gcBtnEl = document.getElementById('gc-btn');
 
 const wbTargetTag = document.getElementById('wb-target-tag');
 const wbStatusBarEl = document.getElementById('wb-status-bar');
+const pfStatusBarEl = document.getElementById('pf-status-bar');
+const pfStatusTextEl = document.getElementById('pf-status-text');
+const pfStatusTimerEl = document.getElementById('pf-status-timer');
+const cloneBarEl = document.getElementById('clone-bar');
+const cloneDestInputEl = document.getElementById('clone-dest-input');
+const clonePinShaEl = document.getElementById('clone-pin-sha');
+const cloneBtnEl = document.getElementById('clone-btn');
+let PF_TIMER_HANDLE = null;
 const wbStatusTextEl = document.getElementById('wb-status-text');
 const wbStatusTimerEl = document.getElementById('wb-status-timer');
 const wbTermEl = document.getElementById('wb-terminal');
@@ -2283,6 +2599,25 @@ function finishOpStatus(kind, msg, durationMs) {
   wbStatusBarEl.className = 'wb-status-bar chamfer-box' + (cls ? ' ' + cls : '');
   wbStatusTextEl.textContent = msg;
   wbStatusTimerEl.textContent = durationMs !== undefined && durationMs !== null ? fmtDur(durationMs) : 'READY';
+}
+
+function startPfStatus(label) {
+  if (PF_TIMER_HANDLE) clearInterval(PF_TIMER_HANDLE);
+  const started = Date.now();
+  pfStatusBarEl.className = 'wb-status-bar chamfer-box st-running';
+  pfStatusTextEl.textContent = `RUNNING · ${label}`;
+  pfStatusTimerEl.textContent = '0.0s';
+  PF_TIMER_HANDLE = setInterval(() => {
+    pfStatusTimerEl.textContent = ((Date.now() - started) / 1000).toFixed(1) + 's';
+  }, 100);
+}
+
+function finishPfStatus(kind, msg, durationMs) {
+  if (PF_TIMER_HANDLE) { clearInterval(PF_TIMER_HANDLE); PF_TIMER_HANDLE = null; }
+  const cls = kind === 'ok' ? 'st-ok' : (kind === 'warn' ? 'st-warn' : (kind === 'err' ? 'st-err' : ''));
+  pfStatusBarEl.className = 'wb-status-bar chamfer-box' + (cls ? ' ' + cls : '');
+  pfStatusTextEl.textContent = msg;
+  pfStatusTimerEl.textContent = durationMs !== undefined && durationMs !== null ? fmtDur(durationMs) : 'READY';
 }
 
 function showCallout(msg, cmd, mode = 'server') {
@@ -2503,7 +2838,7 @@ function selectManifest(id) {
   inspTitleEl.textContent = m.manifest_id;
   kvBodyEl.innerHTML = `
     <tr><td>Summary</td><td>${escHtml(m.notes || 'No summary in manifest')}</td></tr>
-    <tr><td>Repository</td><td><a class="repo-link" href="${escHtml(m.repo_url)}" target="_blank" rel="noopener noreferrer">${escHtml(m.repo_url)}</a></td></tr>
+    <tr><td>Repository</td><td><div class="repo-url-cell"><button id="copy-clone-btn" class="copy-clone-btn" type="button" title="Click to copy: git clone ${escHtml(m.repo_url.endsWith('.git') ? m.repo_url : m.repo_url + '.git')}"><span>${escHtml(m.repo_url.endsWith('.git') ? m.repo_url : m.repo_url + '.git')}</span><span id="copy-clone-badge" class="copy-clone-badge">COPY CLONE</span></button><a class="repo-link" href="${escHtml(m.repo_url)}" target="_blank" rel="noopener noreferrer" title="Open repository in browser">OPEN ↗</a></div></td></tr>
     <tr><td>Adapter</td><td>${escHtml(m.adapter)}</td></tr>
     <tr><td>Commit SHA</td><td>${escHtml(m.commit_sha)}</td></tr>
     <tr><td>OS Matrix</td><td>${escHtml(m.supported_oses.join(', '))}</td></tr>
@@ -2514,6 +2849,26 @@ function selectManifest(id) {
   `;
   runBtnEl.disabled = false;
   tryBtnEl.disabled = false;
+  cloneBtnEl.disabled = false;
+  cloneBarEl.classList.remove('hidden');
+  const repoSlug = (m.manifest_id.split('/').pop() || 'repo').replace(/[^a-zA-Z0-9._-]/g, '_');
+  cloneDestInputEl.value = `~/repoforge-clones/${repoSlug}`;
+  const copyCloneBtn = document.getElementById('copy-clone-btn');
+  const copyCloneBadge = document.getElementById('copy-clone-badge');
+  if (copyCloneBtn) {
+    const cloneUrl = m.repo_url.endsWith('.git') ? m.repo_url : m.repo_url + '.git';
+    copyCloneBtn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(`git clone ${cloneUrl}`);
+        if (copyCloneBadge) {
+          copyCloneBadge.textContent = 'COPIED ✓';
+          setTimeout(() => { copyCloneBadge.textContent = 'COPY CLONE'; }, 1800);
+        }
+      } catch (_) {
+        window.prompt('Copy git clone command:', `git clone ${cloneUrl}`);
+      }
+    });
+  }
   exportBarEl.classList.toggle('hidden', !LAST_SCORECARDS[id]);
 
   const live = SESSIONS.find(s => s.manifest_id === id);
@@ -2539,7 +2894,9 @@ async function ackActive(id) {
 runBtnEl.addEventListener('click', async () => {
   if (!ACTIVE_ID) return;
   const targetId = ACTIVE_ID;
-  runBtnEl.disabled = true; tryBtnEl.disabled = true;
+  const started = Date.now();
+  runBtnEl.disabled = true; tryBtnEl.disabled = true; cloneBtnEl.disabled = true;
+  startPfStatus(`Verifying ${targetId} (preflight, sandbox provision, smoke probe, teardown)...`);
   consoleEl.className = 'console-well chamfer-box';
   consoleEl.textContent = `[VERIFY] Provisioning isolated sandbox & egress proxy for ${targetId}...`;
   try {
@@ -2549,8 +2906,10 @@ runBtnEl.addEventListener('click', async () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ manifest_id: targetId })
     });
+    const elapsed = Date.now() - started;
     if (!res.ok) {
       const errMsg = await res.text();
+      finishPfStatus('err', `VERIFY ERROR · HTTP ${res.status}`, elapsed);
       consoleEl.className = 'console-well chamfer-box FAIL_PREFLIGHT';
       consoleEl.textContent = `[VERIFY ERROR] HTTP ${res.status}
 ${errMsg}`;
@@ -2560,6 +2919,8 @@ ${errMsg}`;
     LAST_SCORECARDS[targetId] = d;
     exportBarEl.classList.remove('hidden');
     const r = d.rubric || {};
+    const pfKind = d.verdict === 'Pass' ? 'ok' : (d.verdict === 'UNSUPPORTED_OS' ? 'warn' : 'err');
+    finishPfStatus(pfKind, `VERIFY ${d.verdict} · GRADE ${r.grade || '?'} (${r.total ?? 0}/100)`, elapsed);
     consoleEl.className = 'console-well chamfer-box ' + (d.verdict || '');
     consoleEl.textContent =
       `VERDICT         : ${d.verdict}   |   GRADE: ${r.grade || '?'} (${r.total ?? 0}/100)\n` +
@@ -2569,17 +2930,70 @@ ${errMsg}`;
       `VIOLATIONS      : ${(d.egress_violations || []).join(', ') || 'none'}\n` +
       `SUMMARY         : ${d.summary}`;
   } catch (e) {
+    finishPfStatus('err', 'VERIFY ERROR · network or server exception', Date.now() - started);
     consoleEl.className = 'console-well chamfer-box FAIL_INSTALL';
     consoleEl.textContent = 'Verify error: ' + e;
   } finally {
-    runBtnEl.disabled = false; tryBtnEl.disabled = false;
+    runBtnEl.disabled = false; tryBtnEl.disabled = false; cloneBtnEl.disabled = false;
+  }
+});
+
+cloneBtnEl.addEventListener('click', async () => {
+  if (!ACTIVE_ID) return;
+  const targetId = ACTIVE_ID;
+  const dest = (cloneDestInputEl.value || '').trim();
+  const pinSha = !!clonePinShaEl.checked;
+  const started = Date.now();
+  runBtnEl.disabled = true; tryBtnEl.disabled = true; cloneBtnEl.disabled = true;
+  startPfStatus(`Cloning ${targetId} to ${dest || '~/repoforge-clones/...'}...`);
+  consoleEl.className = 'console-well chamfer-box';
+  consoleEl.textContent = `[CLONE] Running git clone for ${targetId} -> ${dest || '(default ~/repoforge-clones)'}...`;
+  try {
+    const res = await fetch('/api/clone', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        manifest_id: targetId,
+        destination: dest || null,
+        checkout_pinned_sha: pinSha
+      })
+    });
+    const elapsed = Date.now() - started;
+    if (!res.ok) {
+      const errMsg = await res.text();
+      logClientDebug('CLONE', false, `${targetId} -> HTTP ${res.status}`);
+      finishPfStatus('err', `CLONE FAILED · HTTP ${res.status}`, elapsed);
+      consoleEl.className = 'console-well chamfer-box FAIL_INSTALL';
+      consoleEl.textContent = `[CLONE FAILED] HTTP ${res.status}\n${errMsg}`;
+    } else {
+      const d = await res.json();
+      logClientDebug('CLONE', true, `${targetId} -> ${d.destination} (${fmtDur(d.duration_ms)})`);
+      finishPfStatus('ok', `CLONED OK · ${d.destination}`, d.duration_ms);
+      consoleEl.className = 'console-well chamfer-box Pass';
+      consoleEl.textContent =
+        `[CLONE OK] ${d.manifest_id} (${fmtDur(d.duration_ms)})\n` +
+        `CLONE URL   : ${d.clone_url}\n` +
+        `LOCAL PATH  : ${d.destination}\n` +
+        `PINNED SHA  : ${d.checked_out_sha || 'default branch (unpinned)'}\n` +
+        `NEXT STEP   : cd "${d.destination}"\n` +
+        (d.stderr ? `\n[git output]\n${d.stderr}` : '');
+    }
+  } catch (e) {
+    logClientDebug('CLONE', false, String(e));
+    finishPfStatus('err', 'CLONE ERROR · network or server exception', Date.now() - started);
+    consoleEl.className = 'console-well chamfer-box FAIL_INSTALL';
+    consoleEl.textContent = 'Clone error: ' + e;
+  } finally {
+    runBtnEl.disabled = false; tryBtnEl.disabled = false; cloneBtnEl.disabled = false;
   }
 });
 
 tryBtnEl.addEventListener('click', async () => {
   if (!ACTIVE_ID) return;
   const targetId = ACTIVE_ID;
-  runBtnEl.disabled = true; tryBtnEl.disabled = true;
+  const started = Date.now();
+  runBtnEl.disabled = true; tryBtnEl.disabled = true; cloneBtnEl.disabled = true;
+  startPfStatus(`Provisioning live isolated workbench for ${targetId}...`);
   consoleEl.className = 'console-well chamfer-box';
   consoleEl.textContent = `[TRY] Provisioning live isolated workbench for ${targetId}...`;
   try {
@@ -2589,13 +3003,16 @@ tryBtnEl.addEventListener('click', async () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ manifest_id: targetId })
     });
+    const elapsed = Date.now() - started;
     if (!res.ok) {
       const msg = await res.text();
+      finishPfStatus('err', `TRY BLOCKED · HTTP ${res.status}`, elapsed);
       consoleEl.className = 'console-well chamfer-box FAIL_PREFLIGHT';
       consoleEl.textContent = `[TRY BLOCKED] ${targetId} (HTTP ${res.status})
 ${msg}`;
     } else {
       const info = await res.json();
+      finishPfStatus('ok', `SANDBOX READY · ${info.manifest_id}`, elapsed);
       await refreshSessions();
       await showWorkbenchMode(
         info,
@@ -2606,10 +3023,11 @@ ${msg}`;
       );
     }
   } catch (e) {
+    finishPfStatus('err', 'TRY ERROR · network or server exception', Date.now() - started);
     consoleEl.className = 'console-well chamfer-box FAIL_INSTALL';
     consoleEl.textContent = 'Try error: ' + e;
   } finally {
-    runBtnEl.disabled = false; tryBtnEl.disabled = false;
+    runBtnEl.disabled = false; tryBtnEl.disabled = false; cloneBtnEl.disabled = false;
   }
 });
 
@@ -3107,6 +3525,40 @@ mod tests {
         assert!(r2.starts_with("HTTP/1.1 200 OK"));
         assert!(r2.contains("usestrix/strix"));
         h2.abort();
+    }
+
+    #[tokio::test]
+    async fn ui_clone_endpoint_fails_closed_and_html_exposes_verify_progress_and_clone_controls() {
+        let tmp = tempdir().unwrap();
+        let state = UiState::load(vec![], tmp.path().join("state"));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            axum::serve(listener, build_router(state)).await.unwrap();
+        });
+
+        let html_resp = http_exchange(
+            addr,
+            "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(html_resp.contains("200 OK"));
+        assert!(html_resp.contains("pf-status-bar"));
+        assert!(html_resp.contains("copy-clone-btn"));
+        assert!(html_resp.contains("clone-btn"));
+
+        let body = r#"{"manifest_id":"unknown/repo"}"#;
+        let req = format!(
+            "POST /api/clone HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let missing_resp = http_exchange(addr, &req).await;
+        assert!(
+            missing_resp.contains("404 Not Found"),
+            "expected 404 on unknown manifest: {missing_resp}"
+        );
+        handle.abort();
     }
 
     #[tokio::test]
