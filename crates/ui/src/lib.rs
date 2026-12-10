@@ -1238,6 +1238,95 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
     text-transform: uppercase;
   }
 
+  .header-active-repo {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 0 14px;
+    text-align: center;
+    font-family: var(--font-display);
+    font-size: clamp(15px, 1.85vw, 24px);
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    line-height: 1.15;
+    color: var(--text-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    transition: color 160ms ease, text-shadow 160ms ease;
+  }
+
+  .header-active-repo.has-repo {
+    color: var(--emitter);
+    text-shadow:
+      0 0 2px rgba(143, 255, 255, 0.7),
+      0 0 10px rgba(21, 255, 255, 0.36);
+  }
+
+  .panel-slash {
+    color: var(--emitter);
+    font-weight: 700;
+  }
+
+  .rf-toast {
+    position: fixed;
+    top: 90px;
+    right: 26px;
+    z-index: 950;
+    width: min(440px, calc(100vw - 40px));
+    padding: 14px 16px;
+    --c: 9px;
+    --bw: 1.5px;
+    --frame: linear-gradient(135deg, var(--emitter) 0%, #0d626b 55%, var(--emitter) 100%);
+    --plate: var(--brushed-grain), linear-gradient(180deg, rgba(10, 24, 32, 0.97) 0%, rgba(6, 13, 18, 0.98) 100%);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.72), 0 0 18px rgba(21, 255, 255, 0.16);
+    animation: toast-in 180ms ease-out;
+  }
+
+  @keyframes toast-in {
+    from { opacity: 0; transform: translateY(-8px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  .rf-toast-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 8px;
+    font-family: var(--font-display);
+    font-size: 11px;
+    letter-spacing: 0.1em;
+    color: var(--emitter);
+  }
+
+  .rf-toast-body {
+    font-family: var(--font-data);
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--text-primary);
+  }
+
+  .rf-toast-deps {
+    margin: 8px 0;
+    padding: 8px 10px;
+    background: rgba(3, 9, 14, 0.88);
+    border: 1px solid rgba(21, 255, 255, 0.28);
+    border-radius: 3px;
+    font-family: var(--font-data);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    color: var(--emitter);
+    white-space: pre-wrap;
+  }
+
+  .rf-toast-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 10px;
+  }
+
   .header-actions {
     display: flex;
     align-items: center;
@@ -2192,17 +2281,31 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
             <div class="brand-sub">INTERACTIVE SANDBOX TRY WORKBENCH &amp; SUBMISSION EVIDENCE HARNESS • 127.0.0.1</div>
           </div>
         </div>
+        <div id="header-active-repo" class="header-active-repo" aria-live="polite">SELECT A REPOSITORY SLOT</div>
         <div class="header-actions">
           <div class="telemetry-chip chamfer-box">MANIFESTS: <strong id="manifest-count">0</strong></div>
           <div class="telemetry-chip chamfer-box">LIVE SESSIONS: <strong id="session-count">0</strong></div>
           <button id="gc-btn" class="btn-chamfer btn-sm btn-destructive" type="button" title="Clean up leftover sandbox folders or stray processes if RepoForge crashed or was force-closed" aria-label="Clean up crashed or leftover sandboxes">CLEANUP</button>
         </div>
       </header>
+      <div id="rf-toast" class="rf-toast chamfer-box hidden" role="status" aria-live="polite">
+        <div class="rf-toast-head">
+          <span id="rf-toast-title">SANDBOX DEPENDENCY SETUP</span>
+          <button id="rf-toast-close" class="btn-ghost" type="button" style="padding:2px 7px;font-size:11px;" aria-label="Dismiss notification">×</button>
+        </div>
+        <div id="rf-toast-lead" class="rf-toast-body"></div>
+        <pre id="rf-toast-deps" class="rf-toast-deps"></pre>
+        <div id="rf-toast-tail" class="rf-toast-body"></div>
+        <div class="rf-toast-actions">
+          <button id="rf-toast-install-btn" class="btn-chamfer btn-sm btn-primary" type="button">INSTALL DEPS</button>
+          <button id="rf-toast-dismiss-btn" class="btn-ghost" type="button">DISMISS</button>
+        </div>
+      </div>
 
       <div class="workstation">
         <section aria-label="Pinned Repository Slots">
           <div class="panel-label">
-            <span>01 // PINNED REPOSITORY SLOTS</span>
+            <span>01 <span class="panel-slash">//</span> PINNED REPOSITORY SLOTS</span>
             <span id="active-indicator" class="active-tag">IDLE</span>
           </div>
           <div id="repo-grid" class="repo-grid" role="listbox" aria-label="Repositories">Loading manifests...</div>
@@ -2218,10 +2321,9 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
             <!-- MODE A: Pre-Flight Disclosure & Evidence Console -->
             <div id="preflight-view" class="mode-view">
               <div class="panel-label">
-                <span>02 // PRE-FLIGHT DISCLOSURE &amp; EVIDENCE CONSOLE</span>
-                <button id="resume-wb-btn" class="btn-ghost hidden" type="button">OPEN LIVE WORKBENCH →</button>
+                <span>02 <span class="panel-slash">//</span> PRE-FLIGHT DISCLOSURE &amp; EVIDENCE CONSOLE</span>
+                <button id="resume-wb-btn" class="btn-ghost hidden" type="button">OPEN LIVE SANDBOX →</button>
               </div>
-              <h2 id="insp-title" class="insp-title">SELECT A REPOSITORY SLOT</h2>
               <table class="kv-table" id="kv-table">
                 <tbody>
                   <tr><td>Status</td><td>All slots cold. Select a repository slot to inspect pre-flight permissions, run a 5-dimension Scorecard Verify, or start an isolated Try session.</td></tr>
@@ -2254,7 +2356,7 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
             <div id="workbench-view" class="mode-view hidden">
               <div class="wb-header">
                 <div class="panel-label">
-                  <span>03 // LIVE SANDBOX WORKBENCH</span>
+                  <span>03 <span class="panel-slash">//</span> LIVE SANDBOX WORKBENCH</span>
                   <span id="wb-target-tag" class="active-tag"></span>
                 </div>
                 <button id="back-preflight-btn" class="btn-ghost" type="button">← PRE-FLIGHT</button>
@@ -2417,7 +2519,15 @@ const workbenchView = document.getElementById('workbench-view');
 const resumeWbBtn = document.getElementById('resume-wb-btn');
 const backPreflightBtn = document.getElementById('back-preflight-btn');
 
-const inspTitleEl = document.getElementById('insp-title');
+const headerActiveRepoEl = document.getElementById('header-active-repo');
+const rfToastEl = document.getElementById('rf-toast');
+const rfToastTitleEl = document.getElementById('rf-toast-title');
+const rfToastLeadEl = document.getElementById('rf-toast-lead');
+const rfToastDepsEl = document.getElementById('rf-toast-deps');
+const rfToastTailEl = document.getElementById('rf-toast-tail');
+const rfToastInstallBtn = document.getElementById('rf-toast-install-btn');
+const rfToastCloseBtn = document.getElementById('rf-toast-close');
+const rfToastDismissBtn = document.getElementById('rf-toast-dismiss-btn');
 const kvBodyEl = document.querySelector('#kv-table tbody');
 const runBtnEl = document.getElementById('run-btn');
 const tryBtnEl = document.getElementById('try-btn');
@@ -2472,6 +2582,7 @@ const fmSortNameBtn = document.getElementById('fm-sort-name');
 const fmSortSizeBtn = document.getElementById('fm-sort-size');
 
 function showPreflightMode() {
+  hideDepsToast();
   workbenchView.classList.add('hidden');
   preflightView.classList.remove('hidden');
   document.getElementById('preflight-dock').classList.remove('hidden');
@@ -2636,6 +2747,61 @@ function hideCallout() {
   wbCalloutEl.classList.add('hidden');
 }
 
+function hideDepsToast() {
+  if (rfToastEl) rfToastEl.classList.add('hidden');
+}
+
+function inferFriendlyDepsList(manifest, recipeTitle) {
+  const items = [];
+  const add = (label) => {
+    const up = String(label || '').toUpperCase();
+    if (up && !items.includes(up)) items.push(up);
+  };
+  const adapter = (manifest && manifest.adapter) || '';
+  const recipe = (recipeTitle || '').toLowerCase();
+  if (adapter === 'uv_python' || recipe.includes('uv') || recipe.includes('python') || recipe.includes('pip')) {
+    add('UV'); add('PIP'); add('PYTHON');
+  } else if (adapter === 'node_ephemeral' || recipe.includes('npm') || recipe.includes('node')) {
+    add('NODE.JS'); add('NPM');
+  } else if (recipe.includes('cargo') || recipe.includes('rust')) {
+    add('CARGO'); add('RUST');
+  }
+  if (manifest && Array.isArray(manifest.preflight_binaries)) {
+    for (const b of manifest.preflight_binaries) {
+      if (b !== 'git') add(b);
+    }
+  }
+  if (!items.length) add('SANDBOX PACKAGES');
+  return items;
+}
+
+function showDepsToast(manifest, recipeTitle, pendingCmd = null) {
+  if (!rfToastEl) return;
+  const deps = inferFriendlyDepsList(manifest, recipeTitle);
+  rfToastTitleEl.textContent = pendingCmd
+    ? 'ONE QUICK STEP BEFORE RUNNING'
+    : 'SANDBOX DEPENDENCY SETUP';
+  rfToastLeadEl.textContent =
+    'The pre-flight scorecard was passed, and additional software is required for this repo to run:';
+  rfToastDepsEl.textContent = deps.join('\n');
+  rfToastTailEl.textContent = pendingCmd
+    ? `RepoForge will safely gather these dependencies inside the isolated sandbox without touching your machine, then automatically run "${pendingCmd}".`
+    : 'RepoForge will safely gather these dependencies for you inside the isolated sandbox without touching your machine. Click INSTALL DEPS to securely proceed with the available Repo Actions.';
+  rfToastInstallBtn.textContent = pendingCmd ? 'INSTALL DEPS & RUN' : 'INSTALL DEPS';
+  rfToastEl.classList.remove('hidden');
+}
+
+if (rfToastCloseBtn) rfToastCloseBtn.addEventListener('click', hideDepsToast);
+if (rfToastDismissBtn) rfToastDismissBtn.addEventListener('click', hideDepsToast);
+if (rfToastInstallBtn) {
+  rfToastInstallBtn.addEventListener('click', async () => {
+    const pending = WB_PENDING_AFTER_INSTALL;
+    hideDepsToast();
+    hideCallout();
+    await runInstallDeps(pending);
+  });
+}
+
 function renderRepoActionsBar(commands) {
   wbActionsListEl.innerHTML = '';
   const list = (commands || []).filter(Boolean);
@@ -2656,12 +2822,9 @@ function renderRepoActionsBar(commands) {
       wbInputEl.value = cmd;
       if (FM_HAS_RECIPE && !FM_DEPS_INSTALLED) {
         WB_PENDING_AFTER_INSTALL = { cmd, isSrv };
-        showCallout(
-          `DEPENDENCY GUARD: Dependencies are not installed yet. Click INSTALL DEPS & RUN to install packages first, then automatically ${isSrv ? 'launch "' + cmd + '" in a native terminal' : 'run "' + cmd + '"'}.`,
-          cmd,
-          'deps'
-        );
-        finishOpStatus('warn', `STEP 1 REQUIRED · Install dependencies before running "${cmd}"`, null);
+        const activeManifest = ACTIVE_SESSION ? MANIFESTS.find(x => x.manifest_id === ACTIVE_SESSION.manifest_id) : null;
+        showDepsToast(activeManifest, fmInstallBtn.title.replace(/^REQUIRED FIRST: /, ''), cmd);
+        finishOpStatus('warn', `INSTALL DEPS FIRST · Click INSTALL DEPS & RUN in the notification to run "${cmd}"`, null);
         return;
       }
       if (isSrv) {
@@ -2737,14 +2900,16 @@ async function showWorkbenchMode(session, initialBanner) {
   }
   await loadFileManager('');
   await refreshTelemetry();
+  if (headerActiveRepoEl) {
+    headerActiveRepoEl.textContent = session.manifest_id;
+    headerActiveRepoEl.classList.add('has-repo');
+  }
+  const activeManifest = MANIFESTS.find(x => x.manifest_id === session.manifest_id);
   if (FM_HAS_RECIPE && !FM_DEPS_INSTALLED) {
-    finishOpStatus('warn', 'STEP 1 REQUIRED · Click INSTALL DEPS before running scripts or opening a terminal', null);
-    showCallout(
-      `STEP 1: Dependencies are not installed yet (${fmInstallBtn.title.replace(/^REQUIRED FIRST: /, '')}). Click INSTALL DEPS NOW before running Repo Actions.`,
-      '',
-      'deps'
-    );
+    finishOpStatus('warn', 'READY FOR DEPENDENCIES · Click INSTALL DEPS to securely prepare this sandbox', null);
+    showDepsToast(activeManifest, fmInstallBtn.title.replace(/^REQUIRED FIRST: /, ''), null);
   } else {
+    hideDepsToast();
     finishOpStatus('idle', 'READY · Click any Repo Action below or browse files in FILE MANAGER', null);
   }
   await runRepoBrief({ silent: true });
@@ -2835,7 +3000,11 @@ function selectManifest(id) {
   if (!m) return;
   renderGrid();
   activeIndEl.textContent = id;
-  inspTitleEl.textContent = m.manifest_id;
+  if (headerActiveRepoEl) {
+    headerActiveRepoEl.textContent = m.manifest_id;
+    headerActiveRepoEl.classList.add('has-repo');
+    headerActiveRepoEl.title = m.manifest_id;
+  }
   kvBodyEl.innerHTML = `
     <tr><td>Summary</td><td>${escHtml(m.notes || 'No summary in manifest')}</td></tr>
     <tr><td>Repository</td><td><div class="repo-url-cell"><button id="copy-clone-btn" class="copy-clone-btn" type="button" title="Click to copy: git clone ${escHtml(m.repo_url.endsWith('.git') ? m.repo_url : m.repo_url + '.git')}"><span>${escHtml(m.repo_url.endsWith('.git') ? m.repo_url : m.repo_url + '.git')}</span><span id="copy-clone-badge" class="copy-clone-badge">COPY CLONE</span></button><a class="repo-link" href="${escHtml(m.repo_url)}" target="_blank" rel="noopener noreferrer" title="Open repository in browser">OPEN ↗</a></div></td></tr>
@@ -3115,6 +3284,7 @@ async function runInstallDeps(pendingAfter = null) {
   if (!ACTIVE_SESSION || !FM_HAS_RECIPE) return;
   fmInstallBtn.disabled = true;
   fmInstallBtn.textContent = 'INSTALLING...';
+  hideDepsToast();
   hideCallout();
   startOpStatus('Installing dependencies inside isolated sandbox (live proxy REQ counter updating above)...');
   setTerminalOutput('[INSTALL DEPS] Installing packages inside isolated sandbox + proxy (this can take 30–90s for large repos; watch REQ counter above)...');
@@ -3551,6 +3721,10 @@ mod tests {
         assert!(html_resp.contains("pf-status-bar"));
         assert!(html_resp.contains("copy-clone-btn"));
         assert!(html_resp.contains("clone-btn"));
+        assert!(html_resp.contains("header-active-repo"));
+        assert!(html_resp.contains("OPEN LIVE SANDBOX"));
+        assert!(html_resp.contains("rf-toast"));
+        assert!(html_resp.contains("panel-slash"));
 
         let body = r#"{"manifest_id":"unknown/repo"}"#;
         let req = format!(
