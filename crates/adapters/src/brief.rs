@@ -115,6 +115,34 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     }
 }
 
+fn parse_pyproject_scripts(raw: &str) -> Vec<String> {
+    let mut in_scripts = false;
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed.starts_with('[') {
+            in_scripts = trimmed == "[project.scripts]";
+            continue;
+        }
+        if in_scripts {
+            if let Some((k, _)) = trimmed.split_once('=') {
+                let name = k.trim().trim_matches(['"', '\'']);
+                if !name.is_empty()
+                    && name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                {
+                    out.push(name.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
 fn parse_simple_toml_description(raw: &str) -> Option<String> {
     for line in raw.lines() {
         let trimmed = line.trim();
@@ -178,6 +206,12 @@ pub fn extract_local_brief(manifest: &RepoManifest, work_dir: &Path) -> RepoBrie
                     suggested_commands.push("python -m pytest tests".to_string());
                 } else {
                     suggested_commands.push("python -m pytest".to_string());
+                }
+            }
+            for bin_name in parse_pyproject_scripts(&raw).into_iter().take(4) {
+                let help_cmd = format!("{bin_name} --help");
+                if !suggested_commands.contains(&help_cmd) {
+                    suggested_commands.push(help_cmd);
                 }
             }
         }
@@ -402,7 +436,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         fs::write(
             tmp.path().join("pyproject.toml"),
-            "[project]\nname = 'pixelrag'\n[tool.pytest.ini_options]\n",
+            "[project]\nname = 'pixelrag'\n[project.scripts]\npixelrag = 'pixelrag.cli:main'\npixelshot = 'pixelrag_render.render:main'\n[tool.pytest.ini_options]\n",
         )
         .unwrap();
         fs::create_dir_all(tmp.path().join("tests")).unwrap();
@@ -411,5 +445,13 @@ mod tests {
             .suggested_commands
             .iter()
             .any(|c| c == "python -m pytest tests"));
+        assert!(brief
+            .suggested_commands
+            .iter()
+            .any(|c| c == "pixelrag --help"));
+        assert!(brief
+            .suggested_commands
+            .iter()
+            .any(|c| c == "pixelshot --help"));
     }
 }

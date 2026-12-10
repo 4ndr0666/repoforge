@@ -841,7 +841,7 @@ impl LiveTrySession {
         command: &str,
         rel_cwd: Option<&str>,
     ) -> Result<ExecOutput, String> {
-        self.exec_command_with_timeout(command, rel_cwd, std::time::Duration::from_secs(60))
+        self.exec_command_with_timeout(command, rel_cwd, std::time::Duration::from_secs(120))
             .await
     }
 
@@ -943,7 +943,7 @@ impl LiveTrySession {
             ));
             body.push_str(&format!("{cmd}\n"));
             body.push_str(
-                "printf '\\n\\033[1;36m[Command exited %d -- interactive sandbox shell remains open; type exit or click DESTROY SESSION]\\033[0m\\n' \"$?\"\n",
+                "printf '\\n\\033[1;36m[REPOFORGE] Command finished (exit %d). Interactive sandbox shell is ready -- run more commands, type exit, or close this window to return to RepoForge.\\033[0m\\n' \"$?\"\n",
             );
         }
         body.push_str("exec \"${SHELL:-bash}\" -i\n");

@@ -2919,7 +2919,8 @@ ${errMsg}`;
     LAST_SCORECARDS[targetId] = d;
     exportBarEl.classList.remove('hidden');
     const r = d.rubric || {};
-    const pfKind = d.verdict === 'Pass' ? 'ok' : (d.verdict === 'UNSUPPORTED_OS' ? 'warn' : 'err');
+    const vUp = String(d.verdict || '').toUpperCase();
+    const pfKind = vUp === 'PASS' ? 'ok' : (vUp === 'UNSUPPORTED_OS' ? 'warn' : 'err');
     finishPfStatus(pfKind, `VERIFY ${d.verdict} · GRADE ${r.grade || '?'} (${r.total ?? 0}/100)`, elapsed);
     consoleEl.className = 'console-well chamfer-box ' + (d.verdict || '');
     consoleEl.textContent =
@@ -3082,13 +3083,16 @@ async function runWorkbenchCmd() {
         `${d.stdout}${d.stderr ? stderrHeader + d.stderr : ''}`
       );
       if (d.timed_out) {
-        finishOpStatus('warn', `TIMEOUT · "${d.command}" stopped at ${fmtDur(d.duration_ms)} — use OPEN NATIVE TERMINAL for servers`, d.duration_ms);
+        const isSrv = isLongRunningServerCmd(d.command);
+        finishOpStatus('warn', `TIMEOUT · "${d.command}" stopped at ${fmtDur(d.duration_ms)} — click OPEN NATIVE TERMINAL`, d.duration_ms);
         showCallout(
-          `"${d.command}" timed out after ${fmtDur(d.duration_ms)} because it stays running as a server. Click OPEN NATIVE TERMINAL to run it interactively inside the isolated sandbox.`,
+          isSrv
+            ? `"${d.command}" timed out after ${fmtDur(d.duration_ms)} because it stays running as a server. Click OPEN NATIVE TERMINAL to run it interactively inside the isolated sandbox.`
+            : `"${d.command}" exceeded the ${fmtDur(d.duration_ms)} one-shot limit (e.g., first-run download or large test suite). Click OPEN NATIVE TERMINAL to run it without a timeout inside the isolated sandbox.`,
           d.command
         );
       } else if (d.exit_code === 0) {
-        finishOpStatus('ok', `DONE · "${d.command}" succeeded (exit 0) — pick another Repo Action below`, d.duration_ms);
+        finishOpStatus('ok', `DONE · "${d.command}" passed (exit 0) — run another action, click ← PRE-FLIGHT to CLONE TO MACHINE, or DESTROY SESSION`, d.duration_ms);
       } else {
         finishOpStatus('err', `FAILED · "${d.command}" exited ${d.exit_code} — inspect output or click DEBUG`, d.duration_ms);
       }
@@ -3261,8 +3265,9 @@ async function openNativeTerminal(initialCmd = null) {
     setTerminalOutput('[DESKTOP TERMINAL]\n' + err);
   } else {
     const d = await res.json();
+    hideCallout();
     logClientDebug('OPEN TERMINAL', true, `${d.message}${payload.command ? ' :: ' + payload.command : ''}`);
-    finishOpStatus('ok', 'NATIVE TERMINAL ACTIVE · Test in your browser, then click DESTROY SESSION when finished to stop & wipe everything', null);
+    finishOpStatus('ok', 'NATIVE TERMINAL LAUNCHED · Close terminal when done, then run another action, click ← PRE-FLIGHT to CLONE TO MACHINE, or DESTROY SESSION', null);
     setTerminalOutput(
       `[DESKTOP TERMINAL] ${d.message}${payload.command ? '\nExecuting: ' + payload.command : ''}\n\n` +
       `NEXT STEPS:\n` +
