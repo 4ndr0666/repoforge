@@ -2267,13 +2267,21 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
   .wb-callout-msg { flex: 1; min-width: 200px; line-height: 1.4; }
   .wb-callout-btns { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 
+  .wb-runbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+
   .wb-actions-bar {
     display: flex;
     align-items: center;
     gap: 6px;
     flex-wrap: wrap;
     padding: 7px 10px;
-    margin-bottom: 10px;
+    margin-top: 8px;
+    margin-bottom: 0;
     --c: 5px;
     --bw: 1px;
     --frame: linear-gradient(90deg, #273740 0%, #445c68 50%, #273740 100%);
@@ -2665,11 +2673,11 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
                   <button id="wb-callout-close" class="btn-ghost" type="button" aria-label="Dismiss notice">×</button>
                 </div>
               </div>
-              <div id="wb-actions-bar" class="wb-actions-bar chamfer-box">
-                <span class="wb-actions-label">REPO ACTIONS:</span>
-                <span id="wb-actions-list" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-                  <span style="font-size:11px;color:var(--text-secondary);">Detecting runnable commands...</span>
-                </span>
+              <div class="wb-runbar">
+                <button id="wb-run-btn" class="btn-chamfer btn-primary btn-sm" type="button">RUN</button>
+                <div class="shell-input-wrap chamfer-box">
+                  <input id="wb-input" class="shell-input" type="text" value="ls -la" placeholder="command inside sandbox..." aria-label="Sandbox command" />
+                </div>
               </div>
               <div class="fm-drawer chamfer-box">
                 <div class="fm-bar">
@@ -2681,7 +2689,6 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
                   </div>
                   <div class="fm-right">
                     <button id="fm-install-btn" class="btn-ghost" type="button" disabled>INSTALL DEPS</button>
-                    <button id="fm-brief-btn" class="btn-ghost" type="button" title="Inspect README & package metadata and refresh clickable Repo Actions">REPO ACTIONS</button>
                     <button id="fm-debug-btn" class="btn-ghost" type="button" title="Dump server + client diagnostic trace into terminal">DEBUG</button>
                     <button id="fm-up-btn" class="btn-ghost" type="button" disabled>↑ UP</button>
                     <button id="fm-refresh-btn" class="btn-ghost" type="button" aria-label="Refresh file manager">↻</button>
@@ -2702,13 +2709,16 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
                 </div>
               </div>
               <div class="wb-toolbar">
+                <button id="fm-brief-btn" class="btn-chamfer btn-sm" type="button" title="Inspect README & package metadata and refresh clickable Repo Actions">REPO ACTIONS</button>
                 <button id="wb-term-btn" class="btn-chamfer btn-primary btn-sm" type="button">OPEN TERMINAL</button>
                 <button id="wb-copy-btn" class="btn-chamfer btn-primary btn-sm" type="button">COPY SHELL CMD</button>
                 <button id="wb-destroy-btn" class="btn-chamfer btn-destructive btn-sm" type="button">DESTROY SESSION</button>
-                <button id="wb-run-btn" class="btn-chamfer btn-primary btn-sm" type="button">RUN</button>
-                <div class="shell-input-wrap chamfer-box">
-                  <input id="wb-input" class="shell-input" type="text" value="ls -la" placeholder="command inside sandbox..." aria-label="Sandbox command" />
-                </div>
+              </div>
+              <div id="wb-actions-bar" class="wb-actions-bar chamfer-box">
+                <span class="wb-actions-label">REPO ACTIONS:</span>
+                <span id="wb-actions-list" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                  <span style="font-size:11px;color:var(--text-secondary);">Detecting runnable commands...</span>
+                </span>
               </div>
             </div>
           </div>
@@ -3715,7 +3725,22 @@ async function runWorkbenchCmd() {
       } else if (d.exit_code === 0) {
         finishOpStatus('ok', `DONE · "${d.command}" passed (exit 0) — run another action, click ← PRE-FLIGHT to CLONE TO MACHINE, or DESTROY SESSION`, d.duration_ms);
       } else {
-        finishOpStatus('err', `FAILED · "${d.command}" exited ${d.exit_code} — inspect output or click DEBUG`, d.duration_ms);
+        const combinedOut = `${d.stdout || ''}\n${d.stderr || ''}`;
+        const isSelfUpdateRefusal =
+          /installed via pip;\s*upgrade it with:|self-update|cannot self-update/i.test(combinedOut) &&
+          /--update|upgrade/i.test(d.command || '');
+        if (isSelfUpdateRefusal) {
+          const pinSha = (ACTIVE_SESSION && ACTIVE_SESSION.commit_sha)
+            ? ACTIVE_SESSION.commit_sha.slice(0, 12)
+            : 'pinned SHA';
+          finishOpStatus('warn', `PINNED SANDBOX · Self-update is disabled for editable sandbox installs`, d.duration_ms);
+          showCallout(
+            `"${d.command}" is intentionally blocked in a pinned RepoForge sandbox because this repo is installed in editable mode from commit ${pinSha}. Use CLONE TO MACHINE (under ← PRE-FLIGHT) for an independent host install.`,
+            d.command
+          );
+        } else {
+          finishOpStatus('err', `FAILED · "${d.command}" exited ${d.exit_code} — inspect output or click DEBUG`, d.duration_ms);
+        }
       }
       await loadFileManager(FM_CWD);
     }
@@ -4493,6 +4518,29 @@ Connection: close
         assert!(
             script.contains("d.repo_commit_sha"),
             "buildScorecardHtml must read Scorecard.repo_commit_sha"
+        );
+
+        // 5. Workbench layout order: wb-runbar above fm-drawer, fm-brief-btn inside wb-toolbar.
+        let pos_runbar = INDEX_HTML
+            .find(r#"class="wb-runbar""#)
+            .expect("wb-runbar present");
+        let pos_fm = INDEX_HTML
+            .find(r#"class="fm-drawer"#)
+            .expect("fm-drawer present");
+        let pos_toolbar = INDEX_HTML
+            .find(r#"class="wb-toolbar""#)
+            .expect("wb-toolbar present");
+        let pos_brief_btn = INDEX_HTML
+            .find(r#"id="fm-brief-btn""#)
+            .expect("fm-brief-btn present");
+        assert!(pos_runbar < pos_fm, "wb-runbar must appear above fm-drawer");
+        assert!(
+            pos_fm < pos_toolbar,
+            "fm-drawer must appear above wb-toolbar"
+        );
+        assert!(
+            pos_brief_btn > pos_toolbar,
+            "REPO ACTIONS button (#fm-brief-btn) must be placed in bottom wb-toolbar"
         );
     }
 
