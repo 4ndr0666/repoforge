@@ -10,6 +10,10 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use repoforge_adapters::brief::{generate_repo_brief, RepoBrief};
 use repoforge_adapters::execute_manifest;
+use repoforge_adapters::provisioner::{
+    probe_manifest_dependencies, provision_dependency, DependencyStatus, ManifestDependencyProbe,
+    ProvisionResult,
+};
 use repoforge_adapters::recipes::{
     DestroyReport, DirListing, ExecOutput, LiveTrySession, TrySessionInfo,
 };
@@ -77,6 +81,25 @@ pub struct AckResponse {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct VerifyRequest {
     pub manifest_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DepsProbeRequest {
+    pub manifest_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DepsProvisionRequest {
+    pub manifest_id: String,
+    #[serde(default)]
+    pub binary: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DepsProvisionResponse {
+    pub manifest_id: String,
+    pub results: Vec<ProvisionResult>,
+    pub probe: ManifestDependencyProbe,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -257,6 +280,8 @@ pub fn build_router(state: UiState) -> Router {
         .route("/api/acknowledgements", get(list_acks))
         .route("/api/acknowledge", post(post_ack))
         .route("/api/verify", post(post_verify))
+        .route("/api/deps/probe", post(post_deps_probe))
+        .route("/api/deps/provision", post(post_deps_provision))
         .route("/api/clone", post(post_clone))
         .route("/api/sessions", get(list_sessions))
         .route("/api/try/start", post(post_try_start))
@@ -311,6 +336,69 @@ async fn post_ack(State(state): State<UiState>, Json(req): Json<AckRequest>) -> 
     Json(AckResponse {
         acknowledged: guard.iter().cloned().collect(),
     })
+}
+
+async fn post_deps_probe(
+    State(state): State<UiState>,
+    Json(req): Json<DepsProbeRequest>,
+) -> Result<Json<ManifestDependencyProbe>, (StatusCode, String)> {
+    let Some(entry) = state
+        .manifests
+        .iter()
+        .find(|m| m.manifest.id == req.manifest_id)
+    else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            format!("manifest '{}' not found", req.manifest_id),
+        ));
+    };
+    let probe = probe_manifest_dependencies(&entry.manifest, &state.state_dir, HostOs::current());
+    Ok(Json(probe))
+}
+
+async fn post_deps_provision(
+    State(state): State<UiState>,
+    Json(req): Json<DepsProvisionRequest>,
+) -> Result<Json<DepsProvisionResponse>, (StatusCode, String)> {
+    let Some(entry) = state
+        .manifests
+        .iter()
+        .find(|m| m.manifest.id == req.manifest_id)
+    else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            format!("manifest '{}' not found", req.manifest_id),
+        ));
+    };
+
+    let host_os = HostOs::current();
+    let targets: Vec<String> = if let Some(bin) = req.binary.filter(|b| !b.trim().is_empty()) {
+        vec![bin]
+    } else {
+        let initial = probe_manifest_dependencies(&entry.manifest, &state.state_dir, host_os);
+        initial
+            .dependencies
+            .into_iter()
+            .filter(|d| {
+                matches!(
+                    d.status,
+                    DependencyStatus::Provisionable | DependencyStatus::AutoBootstrap
+                )
+            })
+            .map(|d| d.binary)
+            .collect()
+    };
+
+    let mut results = Vec::with_capacity(targets.len());
+    for bin in targets {
+        results.push(provision_dependency(&bin, &state.state_dir, host_os).await);
+    }
+    let probe = probe_manifest_dependencies(&entry.manifest, &state.state_dir, host_os);
+    Ok(Json(DepsProvisionResponse {
+        manifest_id: req.manifest_id,
+        results,
+        probe,
+    }))
 }
 
 async fn post_verify(
@@ -1306,6 +1394,134 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
     color: var(--emitter) !important;
     font-weight: 600;
     text-shadow: 0 0 6px rgba(21, 255, 255, 0.28);
+  }
+
+  .dep-pills {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .dep-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    border: 1px solid rgba(138, 152, 168, 0.35);
+    background: rgba(8, 12, 17, 0.85);
+    color: var(--text-primary);
+  }
+
+  .dep-pill.dep-installed {
+    border-color: rgba(34, 229, 168, 0.55);
+    color: #22e5a8;
+  }
+
+  .dep-pill.dep-auto {
+    border-color: rgba(21, 255, 255, 0.55);
+    color: var(--emitter);
+  }
+
+  .dep-pill.dep-missing {
+    border-color: rgba(251, 191, 36, 0.65);
+    color: #fbbf24;
+  }
+
+  .dep-pill.dep-unsupported {
+    border-color: rgba(255, 75, 120, 0.65);
+    color: #ff4b78;
+  }
+
+  .dep-provision-btn {
+    padding: 2px 9px;
+    font-family: var(--font-display);
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #061015;
+    background: linear-gradient(135deg, #15ffff, #22e5a8);
+    border: 1px solid #15ffff;
+    cursor: pointer;
+    box-shadow: 0 0 10px rgba(21, 255, 255, 0.28);
+  }
+
+  .dep-provision-btn:hover {
+    filter: brightness(1.1);
+  }
+
+  .dep-provision-btn:disabled {
+    opacity: 0.5;
+    cursor: wait;
+  }
+
+  .rubric-help-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    margin-left: 8px;
+  }
+
+  .rubric-help-btn {
+    padding: 1px 6px;
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    letter-spacing: 0.06em;
+    color: var(--emitter);
+    background: rgba(21, 255, 255, 0.08);
+    border: 1px solid rgba(21, 255, 255, 0.4);
+    cursor: pointer;
+  }
+
+  .rubric-popover {
+    display: none;
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + 8px);
+    width: 340px;
+    z-index: 40;
+    padding: 12px 14px;
+    background: #070b10;
+    border: 1px solid rgba(21, 255, 255, 0.55);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.85), 0 0 14px rgba(21, 255, 255, 0.16);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    line-height: 1.5;
+    color: #d6e2ec;
+    text-align: left;
+  }
+
+  .rubric-help-wrap:hover .rubric-popover,
+  .rubric-help-wrap.open .rubric-popover {
+    display: block;
+  }
+
+  .rubric-popover-title {
+    font-family: var(--font-display);
+    font-size: 10px;
+    letter-spacing: 0.12em;
+    color: var(--emitter);
+    margin-bottom: 6px;
+    text-transform: uppercase;
+  }
+
+  .rubric-popover ul {
+    margin: 0 0 8px 0;
+    padding-left: 15px;
+  }
+
+  .rubric-popover li {
+    margin-bottom: 3px;
+  }
+
+  .rubric-popover-foot {
+    color: #8ea0b2;
+    font-size: 10px;
+    border-top: 1px solid rgba(21, 255, 255, 0.18);
+    padding-top: 6px;
   }
 
   .panel-slash {
@@ -2387,7 +2603,26 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
               <div id="pf-status-bar" class="wb-status-bar chamfer-box hidden">
                 <div class="wb-status-row">
                   <span id="pf-status-text">READY</span>
-                  <span id="pf-status-timer" class="wb-status-timer">IDLE</span>
+                  <span style="display:inline-flex;align-items:center;">
+                    <span id="pf-status-timer" class="wb-status-timer">IDLE</span>
+                    <span class="rubric-help-wrap" id="rubric-help-wrap">
+                      <button type="button" id="rubric-help-btn" class="rubric-help-btn" aria-label="Explain 5-dimension scorecard rubric">? RUBRIC</button>
+                      <div class="rubric-popover" role="tooltip">
+                        <div class="rubric-popover-title">5-Dimension Scorecard Rubric (100 pts)</div>
+                        <ul>
+                          <li><strong>Setup (25):</strong> 25 if &lt;30s, 20 if &ge;30s</li>
+                          <li><strong>OS Parity (20):</strong> 20 (3 OS) · 12 (2 OS) · 5 (1 OS)</li>
+                          <li><strong>Egress (25):</strong> 25 on 0 violations · Auto-F on leak</li>
+                          <li><strong>Cost (15):</strong> 15 within cap · Auto-F on overrun</li>
+                          <li><strong>Teardown (15):</strong> 15 clean diff · Auto-F on residue</li>
+                        </ul>
+                        <div class="rubric-popover-foot">
+                          A: 90+ · B: 80+ · C: 70+ · D: 60+ · F: repo/security failure.<br/>
+                          <strong>N/A:</strong> host prereq or unsupported OS (never penalizes the repo).
+                        </div>
+                      </div>
+                    </span>
+                  </span>
                 </div>
                 <div class="wb-progress-track"><div class="wb-progress-fill"></div></div>
               </div>
@@ -3058,6 +3293,146 @@ function renderGrid() {
   }
 }
 
+const rubricHelpWrap = document.getElementById('rubric-help-wrap');
+const rubricHelpBtn = document.getElementById('rubric-help-btn');
+if (rubricHelpBtn && rubricHelpWrap) {
+  rubricHelpBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    rubricHelpWrap.classList.toggle('open');
+  });
+  document.addEventListener('click', () => rubricHelpWrap.classList.remove('open'));
+}
+
+let LAST_DEP_PROBES = {};
+
+async function probeManifestDeps(manifestId) {
+  try {
+    const res = await fetch('/api/deps/probe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ manifest_id: manifestId })
+    });
+    if (!res.ok) return;
+    const probe = await res.json();
+    LAST_DEP_PROBES[manifestId] = probe;
+    if (ACTIVE_ID === manifestId) {
+      renderDepProbe(probe);
+    }
+  } catch (_) {}
+}
+
+function renderDepProbe(probe) {
+  const cell = document.getElementById('deps-live-cell');
+  const alertRow = document.getElementById('deps-alert-row');
+  const alertText = document.getElementById('deps-alert-text');
+  if (!cell) return;
+  const deps = probe.dependencies || [];
+  if (!deps.length) {
+    cell.textContent = 'none';
+    if (alertRow) alertRow.classList.add('hidden');
+    return;
+  }
+  const pillsHtml = deps.map(d => {
+    let cls = 'dep-installed';
+    let icon = '✓';
+    let tip = d.resolved_via || 'Installed on host';
+    if (d.status === 'auto_bootstrap') {
+      cls = 'dep-auto';
+      icon = '⬇ AUTO';
+      tip = d.provision_summary || 'Auto-bootstrapped inside sandbox';
+    } else if (d.status === 'provisionable') {
+      cls = 'dep-missing';
+      icon = '⚙ INSTALL';
+      tip = d.provision_summary || 'Missing host binary — click INSTALL MISSING DEPS';
+    } else if (d.status === 'unsupported') {
+      cls = 'dep-unsupported';
+      icon = '✗ N/A';
+      tip = d.provision_summary || 'Unsupported on this OS';
+    }
+    return `<span class="dep-pill ${cls}" title="${escHtml(tip)}">${escHtml(d.binary)} <span>${icon}</span></span>`;
+  }).join('');
+
+  const needInstall = deps.some(d => d.status === 'provisionable');
+  const pmLabel = (probe.host && probe.host.package_manager) ? ` (${probe.host.package_manager})` : '';
+  const btnHtml = needInstall
+    ? `<button type="button" id="provision-deps-btn" class="dep-provision-btn" title="Authoritatively install missing host dependencies via ${escHtml((probe.host && probe.host.package_manager) || 'system package manager')}">INSTALL MISSING DEPS${escHtml(pmLabel)}</button>`
+    : '';
+
+  cell.innerHTML = `<div class="dep-pills">${pillsHtml}${btnHtml}</div>`;
+  if (alertRow && alertText) {
+    if (needInstall) {
+      alertRow.classList.remove('hidden');
+      alertText.textContent = 'Additional Software Required · Ready to Auto-Provision';
+    } else {
+      alertRow.classList.add('hidden');
+    }
+  }
+  const provBtn = document.getElementById('provision-deps-btn');
+  if (provBtn) {
+    provBtn.addEventListener('click', () => provisionMissingDeps(probe.manifest_id));
+  }
+}
+
+async function provisionMissingDeps(manifestId) {
+  const provBtn = document.getElementById('provision-deps-btn');
+  if (provBtn) {
+    provBtn.disabled = true;
+    provBtn.textContent = 'PROVISIONING...';
+  }
+  const started = Date.now();
+  startPfStatus(`Provisioning host dependencies for ${manifestId}...`);
+  consoleEl.className = 'console-well chamfer-box';
+  consoleEl.textContent = `[PROVISION] Detecting host package manager & installing missing dependencies for ${manifestId}...`;
+  try {
+    const res = await fetch('/api/deps/provision', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ manifest_id: manifestId })
+    });
+    const elapsed = Date.now() - started;
+    if (!res.ok) {
+      const errMsg = await res.text();
+      finishPfStatus('err', `PROVISION ERROR · HTTP ${res.status}`, elapsed);
+      consoleEl.className = 'console-well chamfer-box FAIL_PREFLIGHT';
+      consoleEl.textContent = `[PROVISION ERROR] HTTP ${res.status}
+${errMsg}`;
+      return;
+    }
+    const data = await res.json();
+    if (data.probe) {
+      LAST_DEP_PROBES[manifestId] = data.probe;
+      if (ACTIVE_ID === manifestId) renderDepProbe(data.probe);
+    }
+    const allOk = (data.results || []).every(r => r.ok);
+    const launchedTerm = (data.results || []).some(r => r.mode === 'terminal_launched');
+    finishPfStatus(
+      allOk ? (launchedTerm ? 'warn' : 'ok') : 'err',
+      launchedTerm
+        ? 'TERMINAL LAUNCHED · Finish auth prompt, then re-verify'
+        : (allOk ? 'DEPENDENCIES PROVISIONED · READY TO VERIFY / TRY' : 'PROVISIONING INCOMPLETE'),
+      elapsed
+    );
+    const lines = (data.results || []).map(r =>
+      `[${r.ok ? 'OK' : 'FAIL'}] ${r.binary} (${r.mode}): ${r.message}` +
+      (r.stdout ? `
+${r.stdout.trim()}` : '') +
+      (r.stderr ? `
+${r.stderr.trim()}` : '')
+    );
+    consoleEl.className = 'console-well chamfer-box ' + (allOk ? 'Pass' : 'FAIL_PREFLIGHT');
+    consoleEl.textContent = lines.join('
+
+') || 'All dependencies are already satisfied.';
+  } catch (e) {
+    finishPfStatus('err', 'PROVISION ERROR · network exception', Date.now() - started);
+    consoleEl.className = 'console-well chamfer-box FAIL_INSTALL';
+    consoleEl.textContent = 'Provision error: ' + e;
+  } finally {
+    const b = document.getElementById('provision-deps-btn');
+    if (b) b.disabled = false;
+  }
+}
+
 function selectManifest(id) {
   ACTIVE_ID = id;
   const m = MANIFESTS.find(x => x.manifest_id === id);
@@ -3073,8 +3448,8 @@ function selectManifest(id) {
     <tr><td>OS Matrix</td><td>${escHtml(m.supported_oses.join(', '))}</td></tr>
     <tr><td>Egress Allow</td><td>${escHtml((m.declared_egress_domains || []).join(', ') || 'none')}</td></tr>
     <tr><td>Env Keys</td><td>${escHtml((m.required_env_keys || []).join(', ') || 'none')}</td></tr>
-    ${(m.preflight_binaries || []).length ? '<tr class="deps-alert-row"><td colspan="2" class="deps-alert-text">Additional Software Required</td></tr>' : ''}
-    <tr><td>Dependencies</td><td class="${(m.preflight_binaries || []).length ? 'deps-val-cyan' : ''}">${escHtml((m.preflight_binaries || []).join(', ') || 'none')}</td></tr>
+    ${(m.preflight_binaries || []).length ? '<tr id="deps-alert-row" class="deps-alert-row"><td colspan="2" id="deps-alert-text" class="deps-alert-text">Additional Software Required</td></tr>' : ''}
+    <tr><td>Dependencies</td><td id="deps-live-cell" class="${(m.preflight_binaries || []).length ? 'deps-val-cyan' : ''}">${escHtml((m.preflight_binaries || []).join(', ') || 'none')}</td></tr>
     <tr><td>Budget Cap</td><td>$${Number(m.budget_cap_usd).toFixed(2)} USD</td></tr>
   `;
   runBtnEl.disabled = false;
@@ -3100,6 +3475,7 @@ function selectManifest(id) {
     });
   }
   exportBarEl.classList.toggle('hidden', !LAST_SCORECARDS[id]);
+  probeManifestDeps(id);
 
   const live = SESSIONS.find(s => s.manifest_id === id);
   if (live) {
@@ -3150,8 +3526,13 @@ ${errMsg}`;
     exportBarEl.classList.remove('hidden');
     const r = d.rubric || {};
     const vUp = String(d.verdict || '').toUpperCase();
-    const pfKind = vUp === 'PASS' ? 'ok' : (vUp === 'UNSUPPORTED_OS' ? 'warn' : 'err');
-    finishPfStatus(pfKind, `VERIFY ${d.verdict} · GRADE ${r.grade || '?'} (${r.total ?? 0}/100)`, elapsed);
+    const isHostPrereq = vUp === 'UNSUPPORTED_OS' || vUp === 'FAIL_PREFLIGHT';
+    const pfKind = vUp === 'PASS' ? 'ok' : (isHostPrereq ? 'warn' : 'err');
+    const gradeLabel = isHostPrereq
+      ? `GRADE ${r.grade || 'N/A'} (HOST PREREQ)`
+      : `GRADE ${r.grade || '?'} (${r.total ?? 0}/100)`;
+    finishPfStatus(pfKind, `VERIFY ${d.verdict} · ${gradeLabel}`, elapsed);
+    if (vUp === 'FAIL_PREFLIGHT') probeManifestDeps(targetId);
     consoleEl.className = 'console-well chamfer-box ' + (d.verdict || '');
     consoleEl.textContent =
       `VERDICT         : ${d.verdict}   |   GRADE: ${r.grade || '?'} (${r.total ?? 0}/100)\n` +
@@ -3237,10 +3618,21 @@ tryBtnEl.addEventListener('click', async () => {
     const elapsed = Date.now() - started;
     if (!res.ok) {
       const msg = await res.text();
-      finishPfStatus('err', `TRY BLOCKED · HTTP ${res.status}`, elapsed);
+      const isPreflight = msg.includes('FAIL_PREFLIGHT');
+      finishPfStatus(
+        isPreflight ? 'warn' : 'err',
+        isPreflight ? 'HOST PREREQ MISSING · Click INSTALL MISSING DEPS above' : `TRY BLOCKED · HTTP ${res.status}`,
+        elapsed
+      );
       consoleEl.className = 'console-well chamfer-box FAIL_PREFLIGHT';
-      consoleEl.textContent = `[TRY BLOCKED] ${targetId} (HTTP ${res.status})
+      consoleEl.textContent = isPreflight
+        ? `[HOST PREREQ REQUIRED] ${targetId}
+${msg}
+
+Click "INSTALL MISSING DEPS" in the Dependencies row above to provision automatically across your OS.`
+        : `[TRY BLOCKED] ${targetId} (HTTP ${res.status})
 ${msg}`;
+      if (isPreflight) probeManifestDeps(targetId);
     } else {
       const info = await res.json();
       finishPfStatus('ok', `SANDBOX READY · ${info.manifest_id}`, elapsed);
@@ -3790,6 +4182,10 @@ mod tests {
         assert!(html_resp.contains("deps-val-cyan"));
         assert!(html_resp.contains("brand-title::after"));
         assert!(html_resp.contains("repoShortTitle"));
+        assert!(html_resp.contains("rubric-popover"));
+        assert!(html_resp.contains("dep-provision-btn"));
+        assert!(html_resp.contains("/api/deps/probe"));
+        assert!(html_resp.contains("/api/deps/provision"));
 
         let body = r#"{"manifest_id":"unknown/repo"}"#;
         let req = format!(

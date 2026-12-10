@@ -78,7 +78,7 @@ impl ScoreBreakdown {
             + clean_teardown;
 
         let auto_fail = verdict != Verdict::Pass || egress_hygiene == 0 || clean_teardown == 0;
-        let grade = if verdict == Verdict::UnsupportedOs {
+        let grade = if matches!(verdict, Verdict::UnsupportedOs | Verdict::FailPreflight) {
             "N/A"
         } else if auto_fail || total < 60 {
             "F"
@@ -235,13 +235,13 @@ mod tests {
         assert_eq!(mac_only.total, 5);
         assert_eq!(mac_only.grade, "N/A");
 
-        // FailPreflight must never receive an inflated A grade for unexecuted dimensions.
+        // FailPreflight reflects a host prerequisite gap, never a repo defect -> N/A (not F).
         let preflight_fail =
             ScoreBreakdown::compute(Verdict::FailPreflight, 2, 1, &all_os, &[], true);
         assert_eq!(preflight_fail.setup_friction, 15);
         assert_eq!(preflight_fail.egress_hygiene, 0);
         assert_eq!(preflight_fail.total, 35);
-        assert_eq!(preflight_fail.grade, "F");
+        assert_eq!(preflight_fail.grade, "N/A");
 
         // Egress violation must auto-fail to F even if other scores are high.
         let leak = ScoreBreakdown::compute(

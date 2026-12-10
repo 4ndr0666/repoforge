@@ -123,6 +123,19 @@ impl RepoManifest {
         }
     }
 
+    /// Effective preflight binaries including implicit adapter requirements (e.g. `podman|docker` for `container`).
+    pub fn effective_preflight_binaries(&self) -> Vec<String> {
+        let mut bins = self.preflight_binaries.clone();
+        if self.adapter == AdapterKind::Container
+            && !bins
+                .iter()
+                .any(|b| matches!(b.as_str(), "podman|docker" | "podman" | "docker"))
+        {
+            bins.push("podman|docker".to_string());
+        }
+        bins
+    }
+
     pub fn preflight_disclosure(&self, raw_bytes: &[u8]) -> PreflightDisclosure {
         PreflightDisclosure {
             manifest_id: self.id.clone(),
@@ -134,7 +147,7 @@ impl RepoManifest {
             supported_oses: self.os_matrix.clone(),
             required_env_keys: self.required_env_keys.clone(),
             declared_egress_domains: self.declared_egress_domains.clone(),
-            preflight_binaries: self.preflight_binaries.clone(),
+            preflight_binaries: self.effective_preflight_binaries(),
             budget_cap_usd: self.budget_cap_usd,
         }
     }

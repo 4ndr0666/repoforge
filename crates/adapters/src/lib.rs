@@ -2,6 +2,7 @@
 //! preflight -> provision -> smoke_probe -> teardown lifecycle + interactive TrySession recipes.
 
 pub mod brief;
+pub mod provisioner;
 pub mod recipes;
 
 use chrono::Utc;
