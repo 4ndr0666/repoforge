@@ -124,7 +124,7 @@ fn parse_pyproject_scripts(raw: &str) -> Vec<String> {
             continue;
         }
         if trimmed.starts_with('[') {
-            in_scripts = trimmed == "[project.scripts]";
+            in_scripts = trimmed == "[project.scripts]" || trimmed == "[tool.poetry.scripts]";
             continue;
         }
         if in_scripts {
@@ -453,5 +453,16 @@ mod tests {
             .suggested_commands
             .iter()
             .any(|c| c == "pixelshot --help"));
+    }
+
+    #[test]
+    fn parse_pyproject_scripts_supports_poetry_scripts() {
+        let raw = "[tool.poetry]
+name = 'strix'
+[tool.poetry.scripts]
+strix = 'strix.cli:main'
+";
+        let scripts = parse_pyproject_scripts(raw);
+        assert_eq!(scripts, vec!["strix".to_string()]);
     }
 }

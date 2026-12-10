@@ -108,6 +108,7 @@ pub fn build_language_env(
         "PIP_CACHE_DIR".to_string(),
         paths.xdg_cache.join("pip").display().to_string(),
     );
+    env.insert("PYTHONNOUSERSITE".to_string(), "1".to_string());
 
     // Node.js / npm / pnpm isolated inside sandbox
     env.insert(
@@ -322,21 +323,38 @@ fn format_modified(meta: &fs::Metadata) -> String {
         .unwrap_or_else(|| "—".to_string())
 }
 
-/// Inspect `pyproject.toml` for common dev/test optional dependency groups so sandboxed
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecipeKind {
+    Python,
+    Node,
+    Rust,
+    Container,
+}
+
+/// Inspect `pyproject.toml` for common dev/test optional dependency groups (`[project.optional-dependencies]`),
+/// PEP 735 `[dependency-groups]`, and Poetry dev/test pytest-asyncio references so sandboxed
 /// test runs get repo-declared test dependencies inside `$VIRTUAL_ENV` without escaping to host Python.
-fn detect_pyproject_extras(pyproject_path: &Path) -> Vec<&'static str> {
+fn detect_pyproject_test_meta(
+    pyproject_path: &Path,
+) -> (Vec<&'static str>, Vec<&'static str>, bool) {
     let Ok(raw) = fs::read_to_string(pyproject_path) else {
-        return vec![];
+        return (vec![], vec![], false);
     };
-    let mut in_opt_deps = false;
+    let mut section = String::new();
     let mut extras = Vec::new();
+    let mut dep_groups = Vec::new();
+    let mut needs_pytest_asyncio = false;
     for line in raw.lines() {
         let trimmed = line.trim();
-        if trimmed.starts_with('[') {
-            in_opt_deps = trimmed == "[project.optional-dependencies]";
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            section = trimmed.to_string();
             continue;
         }
-        if in_opt_deps {
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.contains("pytest-asyncio") || lower.contains("pytest_asyncio") {
+            needs_pytest_asyncio = true;
+        }
+        if section == "[project.optional-dependencies]" {
             if let Some((k, _)) = trimmed.split_once('=') {
                 let key = k.trim().trim_matches('"').trim_matches('\'');
                 if key == "dev" && !extras.contains(&"dev") {
@@ -345,26 +363,48 @@ fn detect_pyproject_extras(pyproject_path: &Path) -> Vec<&'static str> {
                     extras.push("test");
                 }
             }
+        } else if section == "[dependency-groups]" {
+            if let Some((k, _)) = trimmed.split_once('=') {
+                let key = k.trim().trim_matches('"').trim_matches('\'');
+                if key == "dev" && !dep_groups.contains(&"dev") {
+                    dep_groups.push("dev");
+                } else if key == "test" && !dep_groups.contains(&"test") {
+                    dep_groups.push("test");
+                }
+            }
         }
     }
-    extras
+    (extras, dep_groups, needs_pytest_asyncio)
 }
 
-fn detect_python_recipe(work_dir: &Path) -> Option<(&'static str, String)> {
+fn detect_python_recipe(work_dir: &Path) -> Option<(RecipeKind, &'static str, String)> {
     let pyproject = work_dir.join("pyproject.toml");
     if pyproject.is_file() {
-        let extras = detect_pyproject_extras(&pyproject);
+        let (extras, dep_groups, needs_asyncio) = detect_pyproject_test_meta(&pyproject);
         let target = if extras.is_empty() {
             ".".to_string()
         } else {
             format!("\".[{}]\"", extras.join(","))
         };
+        let mut group_flags = String::new();
+        for g in dep_groups {
+            group_flags.push_str(&format!(" --group {g}"));
+        }
+        let extra_pkgs = if needs_asyncio {
+            "pytest pytest-asyncio"
+        } else {
+            "pytest"
+        };
         Some((
+            RecipeKind::Python,
             "uv pip install (Python)",
-            format!("uv venv --clear \"$VIRTUAL_ENV\" && uv pip install -e {target} pytest"),
+            format!(
+                "uv venv --clear \"$VIRTUAL_ENV\" && uv pip install -e {target}{group_flags} {extra_pkgs}"
+            ),
         ))
     } else if work_dir.join("requirements.txt").is_file() {
         Some((
+            RecipeKind::Python,
             "uv pip install (requirements.txt)",
             "uv venv --clear \"$VIRTUAL_ENV\" && uv pip install -r requirements.txt pytest"
                 .to_string(),
@@ -374,14 +414,16 @@ fn detect_python_recipe(work_dir: &Path) -> Option<(&'static str, String)> {
     }
 }
 
-fn detect_node_recipe(work_dir: &Path) -> Option<(&'static str, String)> {
+fn detect_node_recipe(work_dir: &Path) -> Option<(RecipeKind, &'static str, String)> {
     if work_dir.join("package-lock.json").is_file() {
         Some((
+            RecipeKind::Node,
             "npm ci (Node.js)",
             "npm ci --no-audit --no-fund".to_string(),
         ))
     } else if work_dir.join("package.json").is_file() {
         Some((
+            RecipeKind::Node,
             "npm install (Node.js)",
             "npm install --no-audit --no-fund".to_string(),
         ))
@@ -390,20 +432,25 @@ fn detect_node_recipe(work_dir: &Path) -> Option<(&'static str, String)> {
     }
 }
 
-fn detect_rust_recipe(work_dir: &Path) -> Option<(&'static str, String)> {
+fn detect_rust_recipe(work_dir: &Path) -> Option<(RecipeKind, &'static str, String)> {
     if work_dir.join("Cargo.toml").is_file() {
-        Some(("cargo check (Rust)", "cargo check".to_string()))
+        Some((
+            RecipeKind::Rust,
+            "cargo check (Rust)",
+            "cargo check".to_string(),
+        ))
     } else {
         None
     }
 }
 
-fn detect_container_recipe(work_dir: &Path) -> Option<(&'static str, String)> {
+fn detect_container_recipe(work_dir: &Path) -> Option<(RecipeKind, &'static str, String)> {
     if work_dir.join("Dockerfile").is_file()
         || work_dir.join("docker-compose.yml").is_file()
         || work_dir.join("compose.yaml").is_file()
     {
         Some((
+            RecipeKind::Container,
             "container inspect (Podman/Docker)",
             "ls -la Dockerfile* *compose* 2>/dev/null; echo 'Container files ready; run podman/docker build in sandbox terminal.'".to_string(),
         ))
@@ -412,67 +459,10 @@ fn detect_container_recipe(work_dir: &Path) -> Option<(&'static str, String)> {
     }
 }
 
-/// Adapter-aware dependency check so hybrid repos (e.g., `uv_python` repos that also contain a
-/// `package.json` for a sub-demo or browser helper) check the manifest's primary runtime first.
-pub fn check_deps_installed_for_adapter(
+fn detect_recipe_spec_for_adapter(
     adapter: AdapterKind,
     work_dir: &Path,
-    sandbox_root: &Path,
-) -> bool {
-    match adapter {
-        AdapterKind::ReferenceOnly | AdapterKind::Container => true,
-        AdapterKind::UvPython => {
-            if work_dir.join("pyproject.toml").is_file()
-                || work_dir.join("requirements.txt").is_file()
-            {
-                sandbox_root.join("venv").is_dir()
-            } else {
-                check_deps_installed(work_dir, sandbox_root)
-            }
-        }
-        AdapterKind::NodeEphemeral => {
-            if work_dir.join("package-lock.json").is_file()
-                || work_dir.join("package.json").is_file()
-            {
-                work_dir.join("node_modules").is_dir()
-            } else {
-                check_deps_installed(work_dir, sandbox_root)
-            }
-        }
-        AdapterKind::NativeGuarded | AdapterKind::AgentSkill => {
-            if work_dir.join("Cargo.toml").is_file() {
-                sandbox_root.join("target").is_dir()
-            } else {
-                check_deps_installed(work_dir, sandbox_root)
-            }
-        }
-    }
-}
-
-/// Check whether detected language dependencies are already installed inside this sandbox.
-/// Returns `true` when no local dependency recipe is required (e.g., reference-only or container).
-pub fn check_deps_installed(work_dir: &Path, sandbox_root: &Path) -> bool {
-    if work_dir.join("package-lock.json").is_file() || work_dir.join("package.json").is_file() {
-        work_dir.join("node_modules").is_dir()
-    } else if work_dir.join("pyproject.toml").is_file()
-        || work_dir.join("requirements.txt").is_file()
-    {
-        sandbox_root.join("venv").is_dir()
-    } else if work_dir.join("Cargo.toml").is_file() {
-        sandbox_root.join("target").is_dir()
-    } else {
-        true
-    }
-}
-
-/// Adapter-aware install recipe selector: prioritizes the manifest's declared `AdapterKind`
-/// before falling back to generic file inspection, preventing hybrid repos like `PixelRAG`
-/// (`adapter = "uv_python"` with a helper `package-lock.json`) from invoking `npm ci` against
-/// a Python-only egress allowlist.
-pub fn detect_install_recipe_for_adapter(
-    adapter: AdapterKind,
-    work_dir: &Path,
-) -> Option<(&'static str, String)> {
+) -> Option<(RecipeKind, &'static str, String)> {
     match adapter {
         AdapterKind::ReferenceOnly => None,
         AdapterKind::UvPython => detect_python_recipe(work_dir)
@@ -494,11 +484,60 @@ pub fn detect_install_recipe_for_adapter(
     }
 }
 
+fn recipe_kind_is_installed(kind: RecipeKind, work_dir: &Path, sandbox_root: &Path) -> bool {
+    match kind {
+        RecipeKind::Container => true,
+        RecipeKind::Python => sandbox_root.join("venv").is_dir(),
+        RecipeKind::Node => work_dir.join("node_modules").is_dir(),
+        RecipeKind::Rust => sandbox_root.join("target").is_dir(),
+    }
+}
+
+/// Single-source-of-truth adapter-aware dependency check: derives its answer directly from the
+/// exact recipe selected by `detect_recipe_spec_for_adapter` so `detected_recipe` and
+/// `deps_installed` can never disagree (including `container` repos like `usestrix/strix` that
+/// fall through to a Python `pyproject.toml` recipe when no top-level `Dockerfile` exists).
+pub fn check_deps_installed_for_adapter(
+    adapter: AdapterKind,
+    work_dir: &Path,
+    sandbox_root: &Path,
+) -> bool {
+    match detect_recipe_spec_for_adapter(adapter, work_dir) {
+        None => true,
+        Some((kind, _, _)) => recipe_kind_is_installed(kind, work_dir, sandbox_root),
+    }
+}
+
+/// Check whether detected language dependencies are already installed inside this sandbox.
+/// Returns `true` when no local dependency recipe is required (e.g., reference-only or container).
+pub fn check_deps_installed(work_dir: &Path, sandbox_root: &Path) -> bool {
+    let spec = detect_node_recipe(work_dir)
+        .or_else(|| detect_python_recipe(work_dir))
+        .or_else(|| detect_rust_recipe(work_dir))
+        .or_else(|| detect_container_recipe(work_dir));
+    match spec {
+        None => true,
+        Some((kind, _, _)) => recipe_kind_is_installed(kind, work_dir, sandbox_root),
+    }
+}
+
+/// Adapter-aware install recipe selector: prioritizes the manifest's declared `AdapterKind`
+/// before falling back to generic file inspection, preventing hybrid repos like `PixelRAG`
+/// (`adapter = "uv_python"` with a helper `package-lock.json`) from invoking `npm ci` against
+/// a Python-only egress allowlist.
+pub fn detect_install_recipe_for_adapter(
+    adapter: AdapterKind,
+    work_dir: &Path,
+) -> Option<(&'static str, String)> {
+    detect_recipe_spec_for_adapter(adapter, work_dir).map(|(_, label, cmd)| (label, cmd))
+}
+
 pub fn detect_install_recipe_for_dir(work_dir: &Path) -> Option<(&'static str, String)> {
     detect_node_recipe(work_dir)
         .or_else(|| detect_python_recipe(work_dir))
         .or_else(|| detect_rust_recipe(work_dir))
         .or_else(|| detect_container_recipe(work_dir))
+        .map(|(_, label, cmd)| (label, cmd))
 }
 
 fn list_top_level(dir: &Path) -> Vec<String> {
@@ -785,21 +824,35 @@ impl LiveTrySession {
             format!("cd '{}' && {}", target.display(), command)
         };
 
+        let mut run_env = self.extra_env.clone();
+        let venv_python = self.sandbox.paths.root.join("venv").join(if cfg!(windows) {
+            "Scripts/python.exe"
+        } else {
+            "bin/python"
+        });
+        if !venv_python.is_file() {
+            // Prevent broken host-global pytest11 plugins (e.g. /usr/lib/python*/site-packages)
+            // from crashing pytest before the sandbox venv is created.
+            run_env.insert(
+                "PYTEST_DISABLE_PLUGIN_AUTOLOAD".to_string(),
+                "1".to_string(),
+            );
+        }
         let started = std::time::Instant::now();
         let res = self
             .sandbox
-            .run_command_async_timeout(
-                "sh",
-                &["-c".to_string(), full_cmd],
-                &self.extra_env,
-                timeout,
-            )
+            .run_command_async_timeout("sh", &["-c".to_string(), full_cmd], &run_env, timeout)
             .await;
         let duration_ms = started.elapsed().as_millis() as u64;
         let snap = self.proxy.snapshot();
         self.info.observed_egress_domains = snap.observed_domains.iter().cloned().collect();
         self.info.egress_violations = snap.egress_violations.clone();
         self.info.measured_token_spend_usd = snap.measured_spend_usd;
+        self.info.deps_installed = check_deps_installed_for_adapter(
+            self.info.adapter,
+            &self.sandbox.paths.work_dir,
+            &self.sandbox.paths.root,
+        );
 
         match res {
             Ok(out) => Ok(ExecOutput {
@@ -1249,5 +1302,86 @@ mod tests {
         assert!(out.contains("Downloading crate v1.0.0"));
         assert!(out.contains("error[E0425]: cannot find value `zig` in this scope"));
         assert!(out.chars().count() <= 2048);
+    }
+
+    #[test]
+    fn container_adapter_with_pyproject_requires_venv_until_installed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("run");
+        let work = root.join("work");
+        fs::create_dir_all(&work).unwrap();
+        fs::write(
+            work.join("pyproject.toml"),
+            "[project]
+name = 'strix'
+[dependency-groups]
+dev = ['pytest', 'pytest-asyncio']
+",
+        )
+        .unwrap();
+
+        let (label, cmd) =
+            detect_install_recipe_for_adapter(AdapterKind::Container, &work).unwrap();
+        assert_eq!(label, "uv pip install (Python)");
+        assert!(cmd.contains("--group dev"));
+        assert!(cmd.contains("pytest-asyncio"));
+
+        // Must NOT claim deps are ready before venv/ exists!
+        assert!(!check_deps_installed_for_adapter(
+            AdapterKind::Container,
+            &work,
+            &root
+        ));
+        fs::create_dir_all(root.join("venv")).unwrap();
+        assert!(check_deps_installed_for_adapter(
+            AdapterKind::Container,
+            &work,
+            &root
+        ));
+    }
+
+    #[test]
+    fn container_adapter_with_dockerfile_remains_ready_without_venv() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("run");
+        let work = root.join("work");
+        fs::create_dir_all(&work).unwrap();
+        fs::write(
+            work.join("Dockerfile"),
+            "FROM alpine:3.20
+",
+        )
+        .unwrap();
+        fs::write(
+            work.join("pyproject.toml"),
+            "[project]
+name = 'x'
+",
+        )
+        .unwrap();
+
+        let (label, _) = detect_install_recipe_for_adapter(AdapterKind::Container, &work).unwrap();
+        assert_eq!(label, "container inspect (Podman/Docker)");
+        assert!(check_deps_installed_for_adapter(
+            AdapterKind::Container,
+            &work,
+            &root
+        ));
+    }
+
+    #[test]
+    fn build_language_env_sets_pythonnousersite() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = SandboxPaths {
+            root: tmp.path().to_path_buf(),
+            home: tmp.path().join("home"),
+            work_dir: tmp.path().join("work"),
+            xdg_config: tmp.path().join("xdg_config"),
+            xdg_data: tmp.path().join("xdg_data"),
+            xdg_cache: tmp.path().join("xdg_cache"),
+            tmp_dir: tmp.path().join("tmp"),
+        };
+        let env = build_language_env(AdapterKind::Container, &paths, "http://127.0.0.1:9999");
+        assert_eq!(env.get("PYTHONNOUSERSITE").map(String::as_str), Some("1"));
     }
 }
