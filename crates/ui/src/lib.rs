@@ -243,7 +243,7 @@ impl UiState {
         exit_code: Option<i32>,
         detail: impl Into<String>,
     ) {
-        let mut guard = self.debug_events.lock().expect("debug_events lock");
+        let mut guard = self.debug_events.lock().unwrap_or_else(|e| e.into_inner());
         if guard.len() >= 100 {
             guard.pop_front();
         }
@@ -323,14 +323,14 @@ async fn list_manifests(State(state): State<UiState>) -> Json<Vec<PreflightDiscl
 }
 
 async fn list_acks(State(state): State<UiState>) -> Json<AckResponse> {
-    let guard = state.acks.lock().expect("ack lock");
+    let guard = state.acks.lock().unwrap_or_else(|e| e.into_inner());
     Json(AckResponse {
         acknowledged: guard.iter().cloned().collect(),
     })
 }
 
 async fn post_ack(State(state): State<UiState>, Json(req): Json<AckRequest>) -> Json<AckResponse> {
-    let mut guard = state.acks.lock().expect("ack lock");
+    let mut guard = state.acks.lock().unwrap_or_else(|e| e.into_inner());
     guard.insert(req.manifest_id);
     state.persist(&guard);
     Json(AckResponse {
@@ -406,7 +406,7 @@ async fn post_verify(
     Json(req): Json<VerifyRequest>,
 ) -> Result<Json<Scorecard>, (StatusCode, String)> {
     let acknowledged = {
-        let guard = state.acks.lock().expect("ack lock");
+        let guard = state.acks.lock().unwrap_or_else(|e| e.into_inner());
         guard.contains(&req.manifest_id)
     };
     if !acknowledged {
@@ -458,7 +458,7 @@ async fn post_try_start(
     Json(req): Json<VerifyRequest>,
 ) -> Result<Json<TrySessionInfo>, (StatusCode, String)> {
     let acknowledged = {
-        let guard = state.acks.lock().expect("ack lock");
+        let guard = state.acks.lock().unwrap_or_else(|e| e.into_inner());
         guard.contains(&req.manifest_id)
     };
     if !acknowledged {
@@ -520,7 +520,7 @@ async fn post_try_start(
     state
         .telemetry_handles
         .lock()
-        .expect("telemetry_handles lock")
+        .unwrap_or_else(|e| e.into_inner())
         .insert(info.session_id.clone(), tel_handle);
     state
         .sessions
@@ -682,7 +682,7 @@ async fn post_try_telemetry(
         let handles = state
             .telemetry_handles
             .lock()
-            .expect("telemetry_handles lock");
+            .unwrap_or_else(|e| e.into_inner());
         handles.get(&req.session_id).cloned()
     }
     .ok_or_else(|| {
@@ -694,7 +694,7 @@ async fn post_try_telemetry(
     let snap = handle
         .telemetry
         .lock()
-        .expect("proxy telemetry lock")
+        .unwrap_or_else(|e| e.into_inner())
         .clone();
     let declared = state
         .manifests
@@ -816,7 +816,7 @@ async fn post_try_stop(
     state
         .telemetry_handles
         .lock()
-        .expect("telemetry_handles lock")
+        .unwrap_or_else(|e| e.into_inner())
         .remove(&req.session_id);
     let session = state.sessions.lock().await.remove(&req.session_id);
     let Some(live) = session else {
@@ -1084,7 +1084,7 @@ async fn post_clone(
 }
 
 async fn list_debug_events(State(state): State<UiState>) -> Json<Vec<DebugEvent>> {
-    let guard = state.debug_events.lock().expect("debug_events lock");
+    let guard = state.debug_events.lock().unwrap_or_else(|e| e.into_inner());
     Json(guard.iter().cloned().collect())
 }
 
@@ -1857,17 +1857,6 @@ const INDEX_HTML: &str = r##"<!DOCTYPE html>
 
   .mode-view { display: flex; flex-direction: column; }
   .hidden { display: none !important; }
-
-  .insp-title {
-    margin: 4px 0 12px;
-    font-family: var(--font-data);
-    font-size: 17px;
-    font-weight: 700;
-    color: var(--emitter);
-    text-shadow: 0 0 10px rgba(21, 255, 255, 0.40);
-    letter-spacing: 0.02em;
-    word-break: break-word;
-  }
 
   .kv-table {
     width: 100%;
@@ -2873,6 +2862,12 @@ function syncCloneDestWidth() {
   cloneDestInputEl.size = Math.max(18, Math.min(48, len + 1));
 }
 cloneDestInputEl.addEventListener('input', syncCloneDestWidth);
+cloneDestInputEl.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !cloneBtnEl.disabled) {
+    e.preventDefault();
+    cloneBtnEl.click();
+  }
+});
 clonePinShaEl.addEventListener('change', () => {
   clonePinLabelEl.classList.toggle('is-pinned', clonePinShaEl.checked);
 });
@@ -4635,6 +4630,10 @@ Connection: close
         assert!(
             !INDEX_HTML.contains("clone-bar"),
             "legacy #clone-bar / .clone-bar must be removed with zero dead code"
+        );
+        assert!(
+            !INDEX_HTML.contains("insp-title"),
+            "unused .insp-title CSS rule must remain removed with zero dead code"
         );
     }
 

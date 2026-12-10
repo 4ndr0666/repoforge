@@ -3,6 +3,9 @@
 use clap::{Parser, Subcommand};
 use repoforge_adapters::brief::generate_repo_brief;
 use repoforge_adapters::execute_manifest;
+use repoforge_adapters::provisioner::{
+    probe_manifest_dependencies, provision_dependency, DependencyStatus,
+};
 use repoforge_adapters::recipes::LiveTrySession;
 use repoforge_core::manifest::RepoManifest;
 use repoforge_core::sandbox::SandboxRun;
@@ -61,6 +64,16 @@ pub enum Commands {
         /// Explicitly acknowledge pre-flight permissions, egress domains, and budget cap.
         #[arg(long)]
         yes_accept_preflight: bool,
+    },
+    /// Probe (and optionally install) pre-flight binary dependencies for a manifest.
+    Deps {
+        #[arg(long)]
+        manifest: PathBuf,
+        #[arg(long, default_value = ".repoforge-state")]
+        state_dir: PathBuf,
+        /// Attempt to provision any missing dependencies (auto-bootstrap or native package manager).
+        #[arg(long)]
+        install: bool,
     },
     /// Sweep orphaned sandboxes and processes from prior crashed runs.
     Gc {
@@ -145,6 +158,36 @@ pub async fn run_cli(cli: Cli) -> Result<String, String> {
             let _ = std::io::stdin().lock().read_line(&mut line);
             let report = session.destroy();
             serde_json::to_string_pretty(&report).map_err(|e| e.to_string())
+        }
+        Commands::Deps {
+            manifest,
+            state_dir,
+            install,
+        } => {
+            let raw = fs::read(&manifest).map_err(|e| format!("read manifest: {e}"))?;
+            let text = String::from_utf8(raw).map_err(|e| format!("utf8: {e}"))?;
+            let parsed = RepoManifest::parse_and_validate(&text).map_err(|e| e.to_string())?;
+            let host_os = HostOs::current();
+            if install {
+                let probe = probe_manifest_dependencies(&parsed, &state_dir, host_os);
+                let mut results = Vec::new();
+                for dep in probe
+                    .dependencies
+                    .iter()
+                    .filter(|d| d.status != DependencyStatus::Installed)
+                {
+                    results.push(provision_dependency(&dep.binary, &state_dir, host_os).await);
+                }
+                let post_probe = probe_manifest_dependencies(&parsed, &state_dir, host_os);
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "results": results,
+                    "probe": post_probe,
+                }))
+                .map_err(|e| e.to_string())
+            } else {
+                let probe = probe_manifest_dependencies(&parsed, &state_dir, host_os);
+                serde_json::to_string_pretty(&probe).map_err(|e| e.to_string())
+            }
         }
         Commands::Gc { state_dir } => {
             let report = SandboxRun::gc_orphans(&state_dir).map_err(|e| e.to_string())?;
@@ -279,5 +322,39 @@ notes = "Fallback note"
         .expect("brief command ok");
         assert!(out.contains("CLI extracted summary"));
         assert!(out.contains("npm run test"));
+    }
+
+    #[tokio::test]
+    async fn cli_deps_probes_manifest_dependencies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let manifest_path = tmp.path().join("deps.toml");
+        fs::write(
+            &manifest_path,
+            r#"
+schema_version = "1.0"
+id = "demo/cli-deps"
+name = "cli-deps"
+category = "test"
+subcategory = "reference"
+episode = "2026-07-10"
+repo_url = "https://github.com/demo/cli-deps"
+commit_sha = "cccccccccccccccccccccccccccccccccccccccc"
+adapter = "reference_only"
+os_matrix = ["linux", "macos", "windows"]
+preflight_binaries = ["git"]
+"#,
+        )
+        .unwrap();
+        let out = run_cli(Cli {
+            command: Commands::Deps {
+                manifest: manifest_path,
+                state_dir: tmp.path().join("state"),
+                install: false,
+            },
+        })
+        .await
+        .expect("deps probe command ok");
+        assert!(out.contains(r#""manifest_id": "demo/cli-deps""#));
+        assert!(out.contains(r#""binary": "git""#));
     }
 }

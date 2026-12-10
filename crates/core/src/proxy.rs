@@ -65,7 +65,11 @@ impl EgressBudgetProxy {
     }
 
     pub fn snapshot(&self) -> ProxyTelemetry {
-        let mut snap = self.telemetry.lock().expect("proxy telemetry lock").clone();
+        let mut snap = self
+            .telemetry
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         snap.bytes_transferred = self.bytes_transferred.load(Ordering::Relaxed);
         snap
     }
@@ -160,7 +164,7 @@ async fn handle_connection(
     }
 
     let decision = {
-        let mut tel = telemetry.lock().expect("proxy telemetry lock");
+        let mut tel = telemetry.lock().unwrap_or_else(|e| e.into_inner());
         if !clean_host.is_empty() {
             tel.observed_domains.insert(clean_host.clone());
         }

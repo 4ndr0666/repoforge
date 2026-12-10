@@ -210,6 +210,7 @@ pub fn build_system_install_plan(bin: &str, host: &HostEnvInfo) -> Option<(Strin
                         "nodejs"
                     }
                 }
+                "npm" => "npm",
                 "cargo" => {
                     if pm == "pacman" {
                         "rust"
@@ -264,6 +265,7 @@ pub fn build_system_install_plan(bin: &str, host: &HostEnvInfo) -> Option<(Strin
                 "git" => ("Install git via Homebrew".to_string(), "brew install git".to_string()),
                 "ffmpeg" => ("Install ffmpeg via Homebrew".to_string(), "brew install ffmpeg".to_string()),
                 "node" => ("Install node via Homebrew".to_string(), "brew install node".to_string()),
+                "npm" => ("Install npm (via Node.js) with Homebrew".to_string(), "brew install node".to_string()),
                 "cargo" => ("Install rust/cargo via Homebrew".to_string(), "brew install rust".to_string()),
                 _ => return None,
             };
@@ -276,6 +278,7 @@ pub fn build_system_install_plan(bin: &str, host: &HostEnvInfo) -> Option<(Strin
                 "git" => ("Git.Git", "git", "git"),
                 "ffmpeg" => ("Gyan.FFmpeg", "ffmpeg", "ffmpeg"),
                 "node" => ("OpenJS.NodeJS.LTS", "nodejs-lts", "nodejs-lts"),
+                "npm" => ("OpenJS.NodeJS.LTS", "nodejs-lts", "nodejs-lts"),
                 "cargo" => ("Rustlang.Rustup", "rustup.install", "rustup"),
                 _ => return None,
             };
@@ -819,5 +822,41 @@ preflight_binaries = ["git"]
             .collect();
         assert!(bins.contains(&"git"));
         assert!(bins.contains(&"podman|docker"));
+    }
+
+    #[test]
+    fn system_install_plan_covers_npm_across_linux_macos_and_windows() {
+        let linux = HostEnvInfo {
+            os: "linux".to_string(),
+            arch: "x86_64".to_string(),
+            distro: "arch".to_string(),
+            package_manager: Some("pacman".to_string()),
+            escalation_tool: Some("sudo".to_string()),
+            init_manager: Some("systemd".to_string()),
+        };
+        let (_, lcmd, _) = build_system_install_plan("npm", &linux).expect("linux npm plan");
+        assert!(lcmd.contains("pacman -S --noconfirm --needed npm"));
+
+        let mac = HostEnvInfo {
+            os: "macos".to_string(),
+            arch: "arm64".to_string(),
+            distro: "macos".to_string(),
+            package_manager: Some("brew".to_string()),
+            escalation_tool: None,
+            init_manager: Some("launchd".to_string()),
+        };
+        let (_, mcmd, _) = build_system_install_plan("npm", &mac).expect("macos npm plan");
+        assert!(mcmd.contains("brew install node"));
+
+        let win = HostEnvInfo {
+            os: "windows".to_string(),
+            arch: "x86_64".to_string(),
+            distro: "windows".to_string(),
+            package_manager: Some("winget".to_string()),
+            escalation_tool: None,
+            init_manager: None,
+        };
+        let (_, wcmd, _) = build_system_install_plan("npm", &win).expect("windows npm plan");
+        assert!(wcmd.contains("OpenJS.NodeJS.LTS"));
     }
 }
