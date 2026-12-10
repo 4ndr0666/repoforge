@@ -153,6 +153,14 @@ impl RepoManifest {
     }
 }
 
+pub fn parse_verifying_key_hex(pubkey_hex: &str) -> Result<VerifyingKey, ManifestError> {
+    let bytes = hex::decode(pubkey_hex.trim())?;
+    let arr: [u8; 32] = bytes
+        .try_into()
+        .map_err(|_| ManifestError::SignatureVerificationFailed)?;
+    VerifyingKey::from_bytes(&arr).map_err(|_| ManifestError::SignatureVerificationFailed)
+}
+
 pub fn sign_manifest_bytes(signing_key: &SigningKey, raw_bytes: &[u8]) -> String {
     let sig = signing_key.sign(raw_bytes);
     hex::encode(sig.to_bytes())

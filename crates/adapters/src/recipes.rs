@@ -652,19 +652,38 @@ impl LiveTrySession {
                 ));
             }
         } else if let Some(cmd) = &manifest.provision_cmd {
-            if let Some((prog, args)) = cmd.split_first() {
-                let out = sandbox
-                    .run_command_async(prog, args, &extra_env)
-                    .await
-                    .map_err(|e| format!("provision spawn error: {e}"))?;
-                if !out.status.success() {
-                    proxy.shutdown();
-                    let _ = sandbox.teardown();
-                    return Err(format!(
-                        "FAIL_INSTALL: provision exited {:?}: {}",
-                        out.status.code(),
-                        String::from_utf8_lossy(&out.stderr).trim()
-                    ));
+            let is_git_fetch_cmd = cmd
+                .last()
+                .map(|s| s.contains("git fetch --depth 1"))
+                .unwrap_or(false);
+            let cached = is_git_fetch_cmd
+                && crate::try_provision_from_git_cache(
+                    &manifest.repo_url,
+                    &manifest.commit_sha,
+                    state_dir,
+                    &sandbox.paths.work_dir,
+                );
+            if !cached {
+                if let Some((prog, args)) = cmd.split_first() {
+                    let out = sandbox
+                        .run_command_async(prog, args, &extra_env)
+                        .await
+                        .map_err(|e| format!("provision spawn error: {e}"))?;
+                    if !out.status.success() {
+                        proxy.shutdown();
+                        let _ = sandbox.teardown();
+                        return Err(format!(
+                            "FAIL_INSTALL: provision exited {:?}: {}",
+                            out.status.code(),
+                            String::from_utf8_lossy(&out.stderr).trim()
+                        ));
+                    }
+                    crate::seed_git_object_cache_from_workdir(
+                        &manifest.repo_url,
+                        &manifest.commit_sha,
+                        state_dir,
+                        &sandbox.paths.work_dir,
+                    );
                 }
             }
         }
@@ -842,6 +861,92 @@ impl LiveTrySession {
         let res = self
             .sandbox
             .run_command_async_timeout("sh", &["-c".to_string(), full_cmd], &run_env, timeout)
+            .await;
+        let duration_ms = started.elapsed().as_millis() as u64;
+        let snap = self.proxy.snapshot();
+        self.info.observed_egress_domains = snap.observed_domains.iter().cloned().collect();
+        self.info.egress_violations = snap.egress_violations.clone();
+        self.info.measured_token_spend_usd = snap.measured_spend_usd;
+        self.info.deps_installed = check_deps_installed_for_adapter(
+            self.info.adapter,
+            &self.sandbox.paths.work_dir,
+            &self.sandbox.paths.root,
+        );
+
+        match res {
+            Ok(out) => Ok(ExecOutput {
+                session_id: self.info.session_id.clone(),
+                command: command.to_string(),
+                cwd_rel: cwd_rel.to_string(),
+                exit_code: out.status.code().unwrap_or(-1),
+                stdout: truncate_preserve_tail(&String::from_utf8_lossy(&out.stdout), 16384),
+                stderr: truncate_preserve_tail(&String::from_utf8_lossy(&out.stderr), 12288),
+                duration_ms,
+                timed_out: false,
+                observed_egress_domains: snap.observed_domains.into_iter().collect(),
+                egress_violations: snap.egress_violations,
+                measured_token_spend_usd: snap.measured_spend_usd,
+            }),
+            Err(SandboxError::CommandTimeout(secs)) => Ok(ExecOutput {
+                session_id: self.info.session_id.clone(),
+                command: command.to_string(),
+                cwd_rel: cwd_rel.to_string(),
+                exit_code: 124,
+                stdout: String::new(),
+                stderr: format!(
+                    "[TIMEOUT after {secs}s] Process group terminated so the workbench stays responsive.\nTip: Long-running servers (e.g. npm run dev, vite, next dev) should be launched via OPEN TERMINAL instead of one-shot RUN."
+                ),
+                duration_ms,
+                timed_out: true,
+                observed_egress_domains: snap.observed_domains.into_iter().collect(),
+                egress_violations: snap.egress_violations,
+                measured_token_spend_usd: snap.measured_spend_usd,
+            }),
+            Err(e) => Err(format!("exec error: {e}")),
+        }
+    }
+
+    /// Execute a shell command inside this isolated sandbox + proxy while streaming each stdout/stderr
+    /// line via `on_line(is_stderr, line)` in real time.
+    pub async fn exec_command_streaming<F>(
+        &mut self,
+        command: &str,
+        rel_cwd: Option<&str>,
+        timeout: std::time::Duration,
+        on_line: F,
+    ) -> Result<ExecOutput, String>
+    where
+        F: Fn(bool, String) + Send + Sync + 'static,
+    {
+        let cwd_rel = rel_cwd.unwrap_or("").trim().trim_start_matches('/');
+        let full_cmd = if cwd_rel.is_empty() || cwd_rel == "." {
+            command.to_string()
+        } else {
+            let (_base, target_dir) = self.resolve_inside_work_dir(cwd_rel)?;
+            format!("cd '{}' && {}", target_dir.display(), command)
+        };
+        let mut run_env = self.extra_env.clone();
+        let venv_python = self.sandbox.paths.root.join("venv").join(if cfg!(windows) {
+            "Scripts/python.exe"
+        } else {
+            "bin/python"
+        });
+        if !venv_python.is_file() {
+            run_env.insert(
+                "PYTEST_DISABLE_PLUGIN_AUTOLOAD".to_string(),
+                "1".to_string(),
+            );
+        }
+        let started = std::time::Instant::now();
+        let res = self
+            .sandbox
+            .run_command_streaming_timeout(
+                "sh",
+                &["-c".to_string(), full_cmd],
+                &run_env,
+                timeout,
+                on_line,
+            )
             .await;
         let duration_ms = started.elapsed().as_millis() as u64;
         let snap = self.proxy.snapshot();

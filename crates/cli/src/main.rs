@@ -209,11 +209,37 @@ pub async fn run_cli(cli: Cli) -> Result<String, String> {
                 registry.display()
             );
             let ui_state = repoforge_ui::UiState::load(loaded, state_dir);
+            let shutdown_state = ui_state.clone();
             axum::serve(listener, repoforge_ui::build_router(ui_state))
+                .with_graceful_shutdown(shutdown_signal())
                 .await
                 .map_err(|e| format!("serve error: {e}"))?;
+            let cleaned = shutdown_state.shutdown_all_sessions().await;
+            eprintln!(
+                "repoforge UI shutdown complete (torn down {cleaned} active sandbox session(s))"
+            );
             Ok("server stopped".to_string())
         }
+    }
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            sig.recv().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
     }
 }
 

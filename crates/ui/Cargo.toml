@@ -8,6 +8,7 @@ license.workspace = true
 repoforge-core = { path = "../core" }
 repoforge-adapters = { path = "../adapters" }
 axum.workspace = true
+futures-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true

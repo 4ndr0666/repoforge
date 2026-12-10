@@ -30,6 +30,10 @@ async fn all_13_july10_dogfood_manifests_parse_sign_and_gate_cleanly() {
         dir.display()
     );
 
+    let pub_hex = fs::read_to_string(dir.parent().unwrap().join("signing-key.pub"))
+        .expect("read registry/signing-key.pub");
+    let registry_vk = repoforge_core::manifest::parse_verifying_key_hex(&pub_hex)
+        .expect("valid Ed25519 registry public key");
     let mut csprng = OsRng;
     let signing_key = SigningKey::generate(&mut csprng);
     let verifying_key = signing_key.verifying_key();
@@ -38,6 +42,14 @@ async fn all_13_july10_dogfood_manifests_parse_sign_and_gate_cleanly() {
     for path in &paths {
         let raw = fs::read(path).expect("read manifest bytes");
         let text = String::from_utf8(raw.clone()).expect("utf8 manifest");
+        let detached_sig = fs::read_to_string(path.with_extension("toml.sig"))
+            .unwrap_or_else(|e| panic!("missing detached .toml.sig for {}: {e}", path.display()));
+        verify_manifest_bytes(&registry_vk, &raw, &detached_sig).unwrap_or_else(|e| {
+            panic!(
+                "registry Ed25519 signature invalid for {}: {e}",
+                path.display()
+            )
+        });
         let sig = sign_manifest_bytes(&signing_key, &raw);
         verify_manifest_bytes(&verifying_key, &raw, &sig).expect("Ed25519 verify");
 

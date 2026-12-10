@@ -255,6 +255,88 @@ impl SandboxRun {
         }
     }
 
+    /// Async-safe streaming command runner: forwards each stdout/stderr line via `on_line(is_stderr, line)`
+    /// as soon as it is emitted while accumulating the complete `Output` and enforcing `timeout`.
+    pub async fn run_command_streaming_timeout<F>(
+        &mut self,
+        program: &str,
+        args: &[String],
+        extra_env: &BTreeMap<String, String>,
+        timeout: std::time::Duration,
+        on_line: F,
+    ) -> Result<Output, SandboxError>
+    where
+        F: Fn(bool, String) + Send + Sync + 'static,
+    {
+        use std::io::{BufRead, BufReader};
+        use std::sync::Arc;
+
+        let mut child = self.spawn_tracked(program, args, extra_env)?;
+        let pid = child.id();
+        let stdout_pipe = child.stdout.take();
+        let stderr_pipe = child.stderr.take();
+        let cb = Arc::new(on_line);
+
+        let handle = tokio::task::spawn_blocking(move || -> std::io::Result<Output> {
+            let cb_out = Arc::clone(&cb);
+            let out_thread = std::thread::spawn(move || -> Vec<u8> {
+                let mut acc = Vec::new();
+                if let Some(pipe) = stdout_pipe {
+                    let mut reader = BufReader::new(pipe);
+                    let mut line = String::new();
+                    while let Ok(n) = reader.read_line(&mut line) {
+                        if n == 0 {
+                            break;
+                        }
+                        acc.extend_from_slice(line.as_bytes());
+                        let trimmed = line.trim_end_matches(&['\r', '\n'][..]).to_string();
+                        cb_out(false, trimmed);
+                        line.clear();
+                    }
+                }
+                acc
+            });
+
+            let cb_err = Arc::clone(&cb);
+            let err_thread = std::thread::spawn(move || -> Vec<u8> {
+                let mut acc = Vec::new();
+                if let Some(pipe) = stderr_pipe {
+                    let mut reader = BufReader::new(pipe);
+                    let mut line = String::new();
+                    while let Ok(n) = reader.read_line(&mut line) {
+                        if n == 0 {
+                            break;
+                        }
+                        acc.extend_from_slice(line.as_bytes());
+                        let trimmed = line.trim_end_matches(&['\r', '\n'][..]).to_string();
+                        cb_err(true, trimmed);
+                        line.clear();
+                    }
+                }
+                acc
+            });
+
+            let status = child.wait()?;
+            let stdout = out_thread.join().unwrap_or_default();
+            let stderr = err_thread.join().unwrap_or_default();
+            Ok(Output {
+                status,
+                stdout,
+                stderr,
+            })
+        });
+
+        match tokio::time::timeout(timeout, handle).await {
+            Ok(join_res) => join_res
+                .map_err(|e| SandboxError::Io(std::io::Error::other(e.to_string())))?
+                .map_err(SandboxError::Io),
+            Err(_) => {
+                let _ = terminate_pid(pid);
+                Err(SandboxError::CommandTimeout(timeout.as_secs()))
+            }
+        }
+    }
+
     /// Deterministic teardown: reap tracked processes, remove sandbox tree, verify clean diff.
     pub fn teardown(mut self) -> Result<bool, SandboxError> {
         self.teardown_inner()?;
@@ -546,5 +628,38 @@ mod tests {
             started.elapsed().as_secs() < 5,
             "teardown must kill detached terminal immediately"
         );
+    }
+
+    #[tokio::test]
+    async fn sandbox_streaming_exec_delivers_lines_incrementally() {
+        let tmp = tempdir().unwrap();
+        let mut sb = SandboxRun::create(tmp.path(), "stream-test").unwrap();
+        let env = BTreeMap::new();
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(bool, String)>::new()));
+        let cap_clone = std::sync::Arc::clone(&captured);
+        let out = sb
+            .run_command_streaming_timeout(
+                "sh",
+                &[
+                    "-c".to_string(),
+                    "printf 'alpha\nbeta\n'; printf 'errline\n' >&2".to_string(),
+                ],
+                &env,
+                std::time::Duration::from_secs(10),
+                move |is_err, line| {
+                    cap_clone
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push((is_err, line));
+                },
+            )
+            .await
+            .expect("streaming exec ok");
+        assert!(out.status.success());
+        let lines = captured.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(lines.contains(&(false, "alpha".to_string())));
+        assert!(lines.contains(&(false, "beta".to_string())));
+        assert!(lines.contains(&(true, "errline".to_string())));
+        assert!(sb.teardown().unwrap());
     }
 }

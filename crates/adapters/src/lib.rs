@@ -700,7 +700,14 @@ pub async fn execute_manifest(
         if let Some(cmd) = &manifest.provision_cmd {
             if let Some((prog, args)) = cmd.split_first() {
                 match sandbox.run_command_async(prog, args, &extra_env).await {
-                    Ok(out) if out.status.success() => {}
+                    Ok(out) if out.status.success() => {
+                        seed_git_object_cache_from_workdir(
+                            &manifest.repo_url,
+                            &manifest.commit_sha,
+                            state_dir,
+                            &sandbox.paths.work_dir,
+                        );
+                    }
                     Ok(out) => {
                         verdict = Verdict::FailInstall;
                         summary = format!(
@@ -772,6 +779,124 @@ pub async fn execute_manifest(
         teardown_clean,
         summary,
     )
+}
+
+fn git_cache_dir_for_repo(repo_url: &str, state_dir: &Path) -> PathBuf {
+    let slug: String = repo_url
+        .trim_end_matches(".git")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    state_dir.join("git-cache").join(format!("{slug}.git"))
+}
+
+/// Seed the local bare git object cache under `<state_dir>/git-cache/` from an already-verified
+/// sandbox `work_dir` checkout (purely local disk copy; zero extra network traffic).
+pub fn seed_git_object_cache_from_workdir(
+    repo_url: &str,
+    commit_sha: &str,
+    state_dir: &Path,
+    work_dir: &Path,
+) {
+    if !work_dir.join(".git").exists() {
+        return;
+    }
+    let cache_dir = git_cache_dir_for_repo(repo_url, state_dir);
+    if let Some(parent) = cache_dir.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if !cache_dir.exists() {
+        let ok = std::process::Command::new("git")
+            .args(["init", "--bare", "-q"])
+            .arg(&cache_dir)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !ok {
+            return;
+        }
+    }
+    let already = std::process::Command::new("git")
+        .arg("--git-dir")
+        .arg(&cache_dir)
+        .args(["cat-file", "-e", &format!("{commit_sha}^{{commit}}")])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if already {
+        return;
+    }
+    let _ = std::process::Command::new("git")
+        .arg("--git-dir")
+        .arg(&cache_dir)
+        .arg("fetch")
+        .arg("-q")
+        .arg("--depth")
+        .arg("1")
+        .arg(work_dir)
+        .arg(commit_sha)
+        .status();
+}
+
+/// Fast-path local checkout from `<state_dir>/git-cache/` when the exact `commit_sha` is already cached.
+/// Returns `true` only if `work_dir` was cleanly populated and verified at `commit_sha`.
+pub fn try_provision_from_git_cache(
+    repo_url: &str,
+    commit_sha: &str,
+    state_dir: &Path,
+    work_dir: &Path,
+) -> bool {
+    let cache_dir = git_cache_dir_for_repo(repo_url, state_dir);
+    if !cache_dir.exists() {
+        return false;
+    }
+    let has_commit = std::process::Command::new("git")
+        .arg("--git-dir")
+        .arg(&cache_dir)
+        .args(["cat-file", "-e", &format!("{commit_sha}^{{commit}}")])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !has_commit {
+        return false;
+    }
+    let init_ok = std::process::Command::new("git")
+        .current_dir(work_dir)
+        .args(["init", "-q"])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !init_ok {
+        return false;
+    }
+    let fetch_ok = std::process::Command::new("git")
+        .current_dir(work_dir)
+        .arg("fetch")
+        .arg("-q")
+        .arg("--depth")
+        .arg("1")
+        .arg(&cache_dir)
+        .arg(commit_sha)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !fetch_ok {
+        return false;
+    }
+    std::process::Command::new("git")
+        .current_dir(work_dir)
+        .args(["checkout", "-q", "FETCH_HEAD"])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -976,5 +1101,61 @@ mod tests {
         let report = session.destroy();
         assert!(report.teardown_diff_clean);
         assert!(!work_dir.exists());
+    }
+
+    #[test]
+    fn git_object_cache_seeds_and_provisions_offline_from_local_repo() {
+        let tmp = tempdir().unwrap();
+        let src_repo = tmp.path().join("src_repo");
+        std::fs::create_dir_all(&src_repo).unwrap();
+        assert!(std::process::Command::new("git")
+            .current_dir(&src_repo)
+            .args(["init", "-q"])
+            .status()
+            .unwrap()
+            .success());
+        assert!(std::process::Command::new("git")
+            .current_dir(&src_repo)
+            .args(["config", "user.email", "test@example.com"])
+            .status()
+            .unwrap()
+            .success());
+        assert!(std::process::Command::new("git")
+            .current_dir(&src_repo)
+            .args(["config", "user.name", "Test"])
+            .status()
+            .unwrap()
+            .success());
+        std::fs::write(src_repo.join("README.md"), "# Cached\n").unwrap();
+        assert!(std::process::Command::new("git")
+            .current_dir(&src_repo)
+            .args(["add", "README.md"])
+            .status()
+            .unwrap()
+            .success());
+        assert!(std::process::Command::new("git")
+            .current_dir(&src_repo)
+            .args(["commit", "-q", "-m", "init"])
+            .status()
+            .unwrap()
+            .success());
+        let sha_out = std::process::Command::new("git")
+            .current_dir(&src_repo)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap();
+        let sha = String::from_utf8_lossy(&sha_out.stdout).trim().to_string();
+
+        let state_dir = tmp.path().join("state");
+        let url = "https://github.com/demo/cached-repo";
+        seed_git_object_cache_from_workdir(url, &sha, &state_dir, &src_repo);
+
+        let dest = tmp.path().join("work");
+        std::fs::create_dir_all(&dest).unwrap();
+        assert!(try_provision_from_git_cache(url, &sha, &state_dir, &dest));
+        assert_eq!(
+            std::fs::read_to_string(dest.join("README.md")).unwrap(),
+            "# Cached\n"
+        );
     }
 }
