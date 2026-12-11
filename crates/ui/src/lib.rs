@@ -1420,6 +1420,15 @@ mod tests {
         assert!(html_resp.contains("dep-provision-btn"));
         assert!(html_resp.contains("/api/deps/probe"));
         assert!(html_resp.contains("/api/deps/provision"));
+        assert!(html_resp.contains("id=\"wb-next-bar\""));
+        assert!(html_resp.contains("function syncDepsButton()"));
+        assert!(html_resp.contains("function computeNextGuidance()"));
+        assert!(html_resp.contains("function syncWorkbenchGuidance("));
+        assert!(html_resp.contains("function setTerminalResult("));
+        assert!(html_resp.contains("wb-notices"));
+        assert!(html_resp.contains("wb-outcome"));
+        assert!(!html_resp.contains("✓ DEPS READY"));
+        assert!(!html_resp.contains("[stderr / warnings (exit 0)]"));
 
         let body = r#"{"manifest_id":"unknown/repo"}"#;
         let req = format!(

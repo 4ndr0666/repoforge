@@ -1256,6 +1256,110 @@
     margin-left: 5px;
     letter-spacing: 0.06em;
   }
+  .action-chip.is-done {
+    border-color: rgba(77, 255, 184, 0.45);
+    color: #4dffb8;
+    background: rgba(77, 255, 184, 0.08);
+    opacity: 0.82;
+  }
+  .action-chip.is-next {
+    border-color: var(--emitter);
+    color: #e8ffff;
+    background: rgba(21, 255, 255, 0.16);
+    box-shadow: 0 0 10px rgba(21, 255, 255, 0.25);
+  }
+  .btn-chamfer.is-next-cta {
+    box-shadow: 0 0 14px rgba(21, 255, 255, 0.45);
+  }
+  .wb-next-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 7px 11px;
+    margin-bottom: 8px;
+    font-family: var(--font-data);
+    font-size: 11.5px;
+    --c: 5px;
+    --bw: 1px;
+    --frame: linear-gradient(90deg, rgba(21,255,255,0.55) 0%, rgba(77,255,184,0.45) 100%);
+    --plate: linear-gradient(180deg, #0b1920 0%, #071116 100%);
+  }
+  .wb-next-badge {
+    font-family: var(--font-display);
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    padding: 2px 7px;
+    border-radius: 2px;
+    white-space: nowrap;
+    background: rgba(21, 255, 255, 0.16);
+    color: var(--emitter);
+    border: 1px solid rgba(21, 255, 255, 0.45);
+  }
+  .wb-next-badge.is-deps {
+    background: rgba(255, 184, 77, 0.18);
+    color: #ffd88a;
+    border-color: rgba(255, 184, 77, 0.55);
+  }
+  .wb-next-badge.is-term {
+    background: rgba(255, 184, 77, 0.18);
+    color: #ffd88a;
+    border-color: rgba(255, 184, 77, 0.55);
+  }
+  .wb-next-badge.is-done {
+    background: rgba(77, 255, 184, 0.16);
+    color: #4dffb8;
+    border-color: rgba(77, 255, 184, 0.5);
+  }
+  .wb-next-text {
+    color: var(--metal-100);
+    line-height: 1.35;
+    flex: 1;
+  }
+  .wb-notices {
+    margin: 10px 0 6px 0;
+    border: 1px solid rgba(130, 160, 175, 0.25);
+    background: rgba(12, 20, 26, 0.65);
+    padding: 4px 8px;
+    border-radius: 3px;
+  }
+  .wb-notices summary {
+    cursor: pointer;
+    color: #8ca5b2;
+    font-size: 11px;
+    user-select: none;
+    outline: none;
+  }
+  .wb-notices summary:hover {
+    color: var(--metal-100);
+  }
+  .wb-notices-body {
+    margin: 6px 0 2px 0;
+    white-space: pre-wrap;
+    color: #8ea1ab;
+    font-size: 11px;
+    max-height: 180px;
+    overflow-y: auto;
+  }
+  .wb-outcome {
+    margin-top: 10px;
+    padding: 7px 10px;
+    border-left: 3px solid #4dffb8;
+    background: rgba(77, 255, 184, 0.10);
+    color: #c8ffe8;
+    font-weight: 600;
+    white-space: pre-wrap;
+  }
+  .wb-outcome.is-warn {
+    border-left-color: #ffb84d;
+    background: rgba(255, 184, 77, 0.12);
+    color: #ffe2a8;
+  }
+  .wb-outcome.is-err {
+    border-left-color: #ff6488;
+    background: rgba(255, 100, 136, 0.14);
+    color: #ffd0dc;
+  }
 
   .wb-cursor {
     display: inline-block;
@@ -1599,6 +1703,10 @@
                   <button id="wb-callout-close" class="btn-ghost" type="button" aria-label="Dismiss notice">×</button>
                 </div>
               </div>
+              <div id="wb-next-bar" class="wb-next-bar chamfer-box hidden">
+                <span id="wb-next-badge" class="wb-next-badge">NEXT STEP</span>
+                <span id="wb-next-text" class="wb-next-text"></span>
+              </div>
               <div class="wb-runbar">
                 <button id="wb-run-btn" class="btn-chamfer btn-primary btn-sm" type="button">RUN</button>
                 <div class="shell-input-wrap chamfer-box">
@@ -1614,7 +1722,7 @@
                     <span id="fm-cwd" class="fm-cwd">/</span>
                   </div>
                   <div class="fm-right">
-                    <button id="fm-install-btn" class="btn-ghost" type="button" disabled>INSTALL DEPS</button>
+                    <button id="fm-install-btn" class="btn-ghost hidden" type="button" disabled>INSTALL DEPS</button>
                     <button id="fm-debug-btn" class="btn-ghost" type="button" title="Dump server + client diagnostic trace into terminal">DEBUG</button>
                     <button id="fm-up-btn" class="btn-ghost" type="button" disabled>↑ UP</button>
                     <button id="fm-refresh-btn" class="btn-ghost" type="button" aria-label="Refresh file manager">↻</button>
@@ -1792,11 +1900,118 @@ const wbCalloutInstallBtn = document.getElementById('wb-callout-install');
 const wbCalloutTermBtn = document.getElementById('wb-callout-term');
 const wbCalloutCopyBtn = document.getElementById('wb-callout-copy');
 const wbCalloutCloseBtn = document.getElementById('wb-callout-close');
+const wbNextBarEl = document.getElementById('wb-next-bar');
+const wbNextBadgeEl = document.getElementById('wb-next-badge');
+const wbNextTextEl = document.getElementById('wb-next-text');
 const wbActionsListEl = document.getElementById('wb-actions-list');
 let WB_TIMER_HANDLE = null;
 let WB_TEL_POLL_HANDLE = null;
 let WB_CALLOUT_CMD = '';
 let WB_PENDING_AFTER_INSTALL = null;
+let WB_REPO_ACTIONS = [];
+const WB_SESSION_COMPLETED = new Map();
+let FM_RECIPE_DESC = '';
+
+function getCompletedActions() {
+  if (!ACTIVE_SESSION) return new Set();
+  const sid = ACTIVE_SESSION.session_id;
+  if (!WB_SESSION_COMPLETED.has(sid)) WB_SESSION_COMPLETED.set(sid, new Set());
+  return WB_SESSION_COMPLETED.get(sid);
+}
+
+function syncDepsButton() {
+  if (FM_HAS_RECIPE && !FM_DEPS_INSTALLED) {
+    fmInstallBtn.classList.remove('hidden');
+    fmInstallBtn.disabled = false;
+    fmInstallBtn.classList.add('recipe-ready');
+    fmInstallBtn.textContent = 'INSTALL DEPS';
+    fmInstallBtn.title = 'REQUIRED FIRST: ' + (FM_RECIPE_DESC || 'install dependencies');
+  } else {
+    fmInstallBtn.classList.add('hidden');
+    fmInstallBtn.disabled = true;
+    fmInstallBtn.classList.remove('recipe-ready');
+  }
+}
+
+function computeNextGuidance() {
+  if (FM_HAS_RECIPE && !FM_DEPS_INSTALLED) {
+    return { kind: 'deps', cmd: null, doneCount: 0, inlineTotal: WB_REPO_ACTIONS.filter(a => !a.isSrv).length };
+  }
+  const completed = getCompletedActions();
+  const inlineActions = WB_REPO_ACTIONS.filter(a => !a.isSrv);
+  const serverActions = WB_REPO_ACTIONS.filter(a => a.isSrv);
+  const doneInline = inlineActions.filter(a => completed.has(a.cmd)).length;
+  const nextInline = inlineActions.find(a => !completed.has(a.cmd));
+  if (nextInline) {
+    return {
+      kind: 'inline',
+      cmd: nextInline.cmd,
+      doneCount: doneInline,
+      inlineTotal: inlineActions.length,
+      serverCmd: serverActions.length ? serverActions[0].cmd : null
+    };
+  }
+  const nextServer = serverActions.find(a => !completed.has(a.cmd));
+  if (nextServer) {
+    return {
+      kind: 'terminal',
+      cmd: nextServer.cmd,
+      doneCount: doneInline,
+      inlineTotal: inlineActions.length
+    };
+  }
+  return {
+    kind: 'done',
+    cmd: null,
+    doneCount: doneInline,
+    inlineTotal: inlineActions.length
+  };
+}
+
+function syncWorkbenchGuidance(opts = {}) {
+  const advanceInput = Boolean(opts.advanceInput);
+  const g = computeNextGuidance();
+  wbNextBarEl.classList.remove('hidden');
+  wbRunBtn.classList.remove('is-next-cta');
+  wbTermBtn.classList.remove('is-next-cta');
+  wbNextBadgeEl.className = 'wb-next-badge';
+
+  if (g.kind === 'deps') {
+    wbNextBadgeEl.classList.add('is-deps');
+    wbNextBadgeEl.textContent = 'STEP 1 · DEPS';
+    wbNextTextEl.textContent = 'Install sandbox dependencies first — click INSTALL DEPS in the File Manager bar below.';
+  } else if (g.kind === 'inline') {
+    wbNextBadgeEl.textContent = g.inlineTotal > 1
+      ? `NEXT STEP (${g.doneCount + 1}/${g.inlineTotal})`
+      : 'NEXT STEP';
+    const srvHint = g.serverCmd ? ` (or click OPEN TERMINAL to run "${g.serverCmd}" interactively)` : '';
+    wbNextTextEl.textContent = `Click RUN to execute "${g.cmd}" inline${srvHint}.`;
+    wbRunBtn.classList.add('is-next-cta');
+    if (advanceInput) {
+      wbInputEl.value = g.cmd;
+      wbInputEl.placeholder = 'command inside sandbox...';
+    }
+  } else if (g.kind === 'terminal') {
+    wbNextBadgeEl.classList.add('is-term');
+    wbNextBadgeEl.textContent = 'INTERACTIVE APP';
+    wbNextTextEl.textContent = `Inline checks done. Click OPEN TERMINAL below to launch "${g.cmd}" in a live sandbox shell.`;
+    wbTermBtn.classList.add('is-next-cta');
+    if (advanceInput) {
+      wbInputEl.value = '';
+      wbInputEl.placeholder = `Click OPEN TERMINAL to launch "${g.cmd}", or enter a custom command...`;
+    }
+  } else {
+    wbNextBadgeEl.classList.add('is-done');
+    wbNextBadgeEl.textContent = 'ALL STEPS DONE';
+    wbNextTextEl.textContent = 'Suggested actions completed — enter any custom command, click ← PRE-FLIGHT to CLONE TO MACHINE, or DESTROY SESSION.';
+    if (advanceInput) {
+      wbInputEl.value = '';
+      wbInputEl.placeholder = 'All suggested steps passed — enter a custom command...';
+    }
+  }
+  renderRepoActionsBar(WB_REPO_ACTIONS.map(a => a.cmd), true);
+  return g;
+}
 const wbInputEl = document.getElementById('wb-input');
 const wbRunBtn = document.getElementById('wb-run-btn');
 const wbTermBtn = document.getElementById('wb-term-btn');
@@ -1878,24 +2093,9 @@ async function loadFileManager(relPath) {
   fmCwdEl.textContent = '/' + FM_CWD;
   fmUpBtn.disabled = FM_PARENT === null || FM_PARENT === undefined;
   FM_HAS_RECIPE = Boolean(data.detected_recipe);
+  FM_RECIPE_DESC = data.detected_recipe || '';
   FM_DEPS_INSTALLED = data.deps_installed !== false;
-  if (FM_HAS_RECIPE) {
-    fmInstallBtn.disabled = false;
-    if (FM_DEPS_INSTALLED) {
-      fmInstallBtn.classList.remove('recipe-ready');
-      fmInstallBtn.textContent = '✓ DEPS READY';
-      fmInstallBtn.title = data.detected_recipe + ' (installed — click to re-run)';
-    } else {
-      fmInstallBtn.classList.add('recipe-ready');
-      fmInstallBtn.textContent = 'INSTALL DEPS';
-      fmInstallBtn.title = 'REQUIRED FIRST: ' + data.detected_recipe;
-    }
-  } else {
-    fmInstallBtn.disabled = true;
-    fmInstallBtn.classList.remove('recipe-ready');
-    fmInstallBtn.textContent = 'NO RECIPE';
-    fmInstallBtn.title = 'No package.json, pyproject.toml, requirements.txt, Cargo.toml, or Dockerfile detected';
-  }
+  syncDepsButton();
   renderFileTable();
 }
 
@@ -2059,44 +2259,58 @@ if (rfToastInstallBtn) {
   });
 }
 
-function renderRepoActionsBar(commands) {
-  wbActionsListEl.innerHTML = '';
+function renderRepoActionsBar(commands, fromGuidance = false) {
   const list = (commands || []).filter(Boolean);
+  WB_REPO_ACTIONS = list.map(cmd => ({ cmd, isSrv: isLongRunningServerCmd(cmd) }));
+  wbActionsListEl.innerHTML = '';
   if (!list.length) {
-    wbActionsListEl.innerHTML = '<span style="font-size:11px;color:var(--text-secondary);">No scripts detected — use the shell input below or OPEN TERMINAL.</span>';
+    wbActionsListEl.innerHTML = '<span style="font-size:11px;color:var(--text-secondary);">No scripts detected — use the shell input above or OPEN TERMINAL.</span>';
     return;
   }
-  for (const cmd of list) {
-    const isSrv = isLongRunningServerCmd(cmd);
+  const completed = getCompletedActions();
+  const nextInfo = computeNextGuidance();
+  for (const { cmd, isSrv } of WB_REPO_ACTIONS) {
+    const isDone = completed.has(cmd);
+    const isNext = !isDone && nextInfo.cmd === cmd;
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'btn-ghost action-chip' + (isSrv ? ' is-server' : '');
-    btn.title = isSrv
-      ? 'Long-running server command — best launched inside OPEN TERMINAL'
-      : 'Click to run this command inside the isolated sandbox';
-    btn.innerHTML = escHtml(cmd) + (isSrv ? '<span class="chip-tag">⚡ TERM</span>' : '');
+    btn.className = 'btn-ghost action-chip'
+      + (isSrv ? ' is-server' : '')
+      + (isDone ? ' is-done' : '')
+      + (isNext ? ' is-next' : '');
+    btn.title = isDone
+      ? `Completed (${cmd}) — click to run again`
+      : (isSrv
+          ? 'Interactive server command — launches inside OPEN TERMINAL'
+          : 'Inline command — click to run inside the isolated sandbox');
+    const prefix = isDone ? '✓ ' : (isNext ? '▸ ' : '');
+    btn.innerHTML = escHtml(prefix + cmd) + (isSrv ? '<span class="chip-tag">OPEN TERMINAL</span>' : '');
     btn.addEventListener('click', async () => {
-      wbInputEl.value = cmd;
       if (FM_HAS_RECIPE && !FM_DEPS_INSTALLED) {
+        wbInputEl.value = cmd;
         WB_PENDING_AFTER_INSTALL = { cmd, isSrv };
         const activeManifest = ACTIVE_SESSION ? MANIFESTS.find(x => x.manifest_id === ACTIVE_SESSION.manifest_id) : null;
-        showDepsToast(activeManifest, fmInstallBtn.title.replace(/^REQUIRED FIRST: /, ''), cmd);
+        showDepsToast(activeManifest, FM_RECIPE_DESC, cmd);
         finishOpStatus('warn', `INSTALL DEPS FIRST · Click INSTALL DEPS & RUN in the notification to run "${cmd}"`, null);
         return;
       }
       if (isSrv) {
         showCallout(
-          `"${cmd}" is a long-running server. Click OPEN NATIVE TERMINAL to launch an isolated sandbox shell and execute "${cmd}" automatically.`,
+          `"${cmd}" is an interactive server. Click OPEN NATIVE TERMINAL to launch an isolated sandbox shell and run "${cmd}" automatically.`,
           cmd,
           'server'
         );
         finishOpStatus('warn', `SERVER CMD READY · Click OPEN NATIVE TERMINAL to launch "${cmd}"`, null);
       } else {
+        wbInputEl.value = cmd;
         hideCallout();
         await runWorkbenchCmd();
       }
     });
     wbActionsListEl.appendChild(btn);
+  }
+  if (!fromGuidance) {
+    syncWorkbenchGuidance({ advanceInput: true });
   }
 }
 
@@ -2134,9 +2348,7 @@ async function runRepoBrief(opts = {}) {
       setTerminalOutput(lines.join('\n'));
       finishOpStatus('ok', `REPO ACTIONS READY · ${(b.suggested_commands || []).length} command(s) populated below`, null);
     }
-    if (b.suggested_commands && b.suggested_commands.length && b.suggested_commands[0] !== 'ls -la') {
-      wbInputEl.value = b.suggested_commands[0];
-    }
+    syncWorkbenchGuidance({ advanceInput: true });
     await refreshTelemetry();
   } finally {
     fmBriefBtn.disabled = false;
@@ -2161,7 +2373,7 @@ async function showWorkbenchMode(session, initialBanner) {
   const activeManifest = MANIFESTS.find(x => x.manifest_id === session.manifest_id);
   if (FM_HAS_RECIPE && !FM_DEPS_INSTALLED) {
     finishOpStatus('warn', 'READY FOR DEPENDENCIES · Click INSTALL DEPS to securely prepare this sandbox', null);
-    showDepsToast(activeManifest, fmInstallBtn.title.replace(/^REQUIRED FIRST: /, ''), null);
+    showDepsToast(activeManifest, FM_RECIPE_DESC, null);
   } else {
     hideDepsToast();
     finishOpStatus('idle', 'READY · Click any Repo Action below or browse files in FILE MANAGER', null);
@@ -2219,6 +2431,21 @@ function renderAnsiHtml(rawText) {
 
 function setTerminalOutput(text) {
   wbTermEl.innerHTML = renderAnsiHtml(text + '\n') + '<span class="wb-cursor"></span>';
+  wbTermEl.scrollTop = wbTermEl.scrollHeight;
+}
+
+function setTerminalResult(mainText, opts = {}) {
+  let html = renderAnsiHtml(mainText);
+  const notice = (opts.noticeText || '').trim();
+  if (notice) {
+    const lineCount = notice.split('\n').length;
+    html += `<details class="wb-notices"><summary>Non-fatal tool notices (${lineCount} line${lineCount === 1 ? '' : 's'} · exit 0, safe to ignore) — click to expand</summary><pre class="wb-notices-body">${renderAnsiHtml(notice)}</pre></details>`;
+  }
+  if (opts.outcomeText) {
+    const kind = opts.outcomeKind || 'ok';
+    html += `<div class="wb-outcome is-${kind}">${escHtml(opts.outcomeText)}</div>`;
+  }
+  wbTermEl.innerHTML = html + '<span class="wb-cursor"></span>';
   wbTermEl.scrollTop = wbTermEl.scrollHeight;
 }
 
@@ -2698,21 +2925,41 @@ async function runWorkbenchCmd() {
         setTerminalOutput(`[RUN ERROR]\n${msg}`);
         return;
       }
+      const passedOk = d.exit_code === 0 && !d.timed_out;
       const statusTag = d.timed_out
         ? `TIMEOUT (exit ${d.exit_code} · ${fmtDur(d.duration_ms)})`
-        : (d.exit_code === 0 ? `OK (exit 0 · ${fmtDur(d.duration_ms)})` : `FAILED (exit ${d.exit_code} · ${fmtDur(d.duration_ms)})`);
-      const stderrHeader = d.exit_code === 0 && !d.timed_out
-        ? '\n[stderr / warnings (exit 0)]\n'
-        : '\n[stderr]\n';
+        : (passedOk ? `PASSED (exit 0 · ${fmtDur(d.duration_ms)})` : `FAILED (exit ${d.exit_code} · ${fmtDur(d.duration_ms)})`);
       await refreshTelemetry();
-      logClientDebug('RUN', d.exit_code === 0 && !d.timed_out, `${d.command} -> ${statusTag}`);
-      setTerminalOutput(
+      logClientDebug('RUN', passedOk, `${d.command} -> ${statusTag}`);
+      const headerBlock =
         `[RUN: ${statusTag}] /${d.cwd_rel || ''} $ ${d.command}\n` +
-        `[egress: ${(d.observed_egress_domains || []).join(', ') || 'none'} | req: ${telReqEl.textContent} | violations: ${(d.egress_violations || []).length}]\n\n` +
-        `${d.stdout}${d.stderr ? stderrHeader + d.stderr : ''}`
-      );
-      if (d.timed_out) {
+        `[egress: ${(d.observed_egress_domains || []).join(', ') || 'none'} | req: ${telReqEl.textContent} | violations: ${(d.egress_violations || []).length}]\n\n`;
+      if (passedOk) {
+        getCompletedActions().add((d.command || '').trim());
+        await loadFileManager(FM_CWD);
+        const nextG = syncWorkbenchGuidance({ advanceInput: true });
+        let nextLine = 'All suggested steps completed — click ← PRE-FLIGHT to CLONE TO MACHINE, or DESTROY SESSION.';
+        let statusLine = `PASSED · "${d.command}" succeeded (exit 0) — all suggested steps complete`;
+        if (nextG.kind === 'inline') {
+          nextLine = `Next command loaded below: "${nextG.cmd}" — click RUN to continue.`;
+          statusLine = `PASSED · "${d.command}" succeeded (exit 0) — next step "${nextG.cmd}" loaded below`;
+        } else if (nextG.kind === 'terminal') {
+          nextLine = `Inline checks complete — click OPEN TERMINAL below to launch "${nextG.cmd}".`;
+          statusLine = `PASSED · "${d.command}" succeeded (exit 0) — click OPEN TERMINAL to launch "${nextG.cmd}"`;
+        }
+        setTerminalResult(headerBlock + (d.stdout || '(no stdout output)\n'), {
+          noticeText: d.stderr || '',
+          outcomeKind: 'ok',
+          outcomeText: `✓ PASSED (exit 0 · ${fmtDur(d.duration_ms)}) — "${d.command}" succeeded.
+${nextLine}`
+        });
+        finishOpStatus('ok', statusLine, d.duration_ms);
+      } else if (d.timed_out) {
         const isSrv = isLongRunningServerCmd(d.command);
+        setTerminalResult(headerBlock + `${d.stdout || ''}${d.stderr ? '\n[stderr]\n' + d.stderr : ''}`, {
+          outcomeKind: 'warn',
+          outcomeText: `⚠ TIMEOUT (${fmtDur(d.duration_ms)}) — "${d.command}" stopped at the one-shot limit. Click OPEN NATIVE TERMINAL to run interactively.`
+        });
         finishOpStatus('warn', `TIMEOUT · "${d.command}" stopped at ${fmtDur(d.duration_ms)} — click OPEN NATIVE TERMINAL`, d.duration_ms);
         showCallout(
           isSrv
@@ -2720,9 +2967,12 @@ async function runWorkbenchCmd() {
             : `"${d.command}" exceeded the ${fmtDur(d.duration_ms)} one-shot limit (e.g., first-run download or large test suite). Click OPEN NATIVE TERMINAL to run it without a timeout inside the isolated sandbox.`,
           d.command
         );
-      } else if (d.exit_code === 0) {
-        finishOpStatus('ok', `DONE · "${d.command}" passed (exit 0) — run another action, click ← PRE-FLIGHT to CLONE TO MACHINE, or DESTROY SESSION`, d.duration_ms);
+        await loadFileManager(FM_CWD);
       } else {
+        setTerminalResult(headerBlock + `${d.stdout || ''}${d.stderr ? '\n[stderr]\n' + d.stderr : ''}`, {
+          outcomeKind: 'err',
+          outcomeText: `✗ FAILED (exit ${d.exit_code} · ${fmtDur(d.duration_ms)}) — "${d.command}" exited with an error. Inspect the output above or click DEBUG.`
+        });
         const combinedOut = `${d.stdout || ''}\n${d.stderr || ''}`;
         const isSelfUpdateRefusal =
           /installed via pip;\s*upgrade it with:|self-update|cannot self-update/i.test(combinedOut) &&
@@ -2739,8 +2989,8 @@ async function runWorkbenchCmd() {
         } else {
           finishOpStatus('err', `FAILED · "${d.command}" exited ${d.exit_code} — inspect output or click DEBUG`, d.duration_ms);
         }
+        await loadFileManager(FM_CWD);
       }
-      await loadFileManager(FM_CWD);
     }
   } catch (e) {
     logClientDebug('RUN', false, String(e));
@@ -2777,28 +3027,43 @@ async function runInstallDeps(pendingAfter = null) {
       setTerminalOutput(`[INSTALL DEPS ERROR · HTTP ${res.status}]\n${errText}`);
     } else {
       const d = await res.json();
+      installedOk = d.exit_code === 0 && !d.timed_out;
       const statusTag = d.timed_out
         ? `TIMEOUT (exit ${d.exit_code} · ${fmtDur(d.duration_ms)})`
-        : (d.exit_code === 0 ? `OK (exit 0 · ${fmtDur(d.duration_ms)})` : `FAILED (exit ${d.exit_code} · ${fmtDur(d.duration_ms)})`);
-      const stderrHeader = d.exit_code === 0 && !d.timed_out
-        ? '\n[stderr / warnings (exit 0 — install succeeded)]\n'
-        : '\n[stderr]\n';
-      installedOk = d.exit_code === 0 && !d.timed_out;
+        : (installedOk ? `READY (exit 0 · ${fmtDur(d.duration_ms)})` : `FAILED (exit ${d.exit_code} · ${fmtDur(d.duration_ms)})`);
       await refreshTelemetry();
       logClientDebug('INSTALL DEPS', installedOk, `${d.command} -> ${statusTag}`);
-      setTerminalOutput(
+      const headerBlock =
         `[INSTALL DEPS: ${statusTag}] $ ${d.command}\n` +
-        `[egress: ${(d.observed_egress_domains || []).join(', ') || 'none'} | req: ${telReqEl.textContent} | violations: ${(d.egress_violations || []).length}]\n\n` +
-        `${d.stdout}${d.stderr ? stderrHeader + d.stderr : ''}`
-      );
+        `[egress: ${(d.observed_egress_domains || []).join(', ') || 'none'} | req: ${telReqEl.textContent} | violations: ${(d.egress_violations || []).length}]\n\n`;
+      await loadFileManager(FM_CWD);
       if (d.timed_out) {
+        setTerminalResult(headerBlock + `${d.stdout || ''}${d.stderr ? '\n[stderr]\n' + d.stderr : ''}`, {
+          outcomeKind: 'warn',
+          outcomeText: `⚠ INSTALL DEPS TIMEOUT (${fmtDur(d.duration_ms)}) — click OPEN TERMINAL to finish installing interactively.`
+        });
         finishOpStatus('warn', `INSTALL DEPS TIMEOUT (${fmtDur(d.duration_ms)}) — use OPEN NATIVE TERMINAL`, d.duration_ms);
       } else if (installedOk) {
-        finishOpStatus('ok', 'DEPENDENCIES INSTALLED · Click any Repo Action below to run tests or builds', d.duration_ms);
+        const nextG = syncWorkbenchGuidance({ advanceInput: !pendingAfter });
+        const nextHint = nextG.kind === 'inline'
+          ? `Next step loaded below: "${nextG.cmd}" — click RUN to continue.`
+          : (nextG.kind === 'terminal'
+              ? `Click OPEN TERMINAL below to launch "${nextG.cmd}".`
+              : 'Click any Repo Action below or enter a command to begin.');
+        setTerminalResult(headerBlock + (d.stdout || '(dependencies installed cleanly)\n'), {
+          noticeText: d.stderr || '',
+          outcomeKind: 'ok',
+          outcomeText: `✓ DEPENDENCIES INSTALLED (exit 0 · ${fmtDur(d.duration_ms)}) — Sandbox is ready.
+${nextHint}`
+        });
+        finishOpStatus('ok', `DEPENDENCIES INSTALLED · ${nextHint}`, d.duration_ms);
       } else {
+        setTerminalResult(headerBlock + `${d.stdout || ''}${d.stderr ? '\n[stderr]\n' + d.stderr : ''}`, {
+          outcomeKind: 'err',
+          outcomeText: `✗ INSTALL DEPS FAILED (exit ${d.exit_code} · ${fmtDur(d.duration_ms)}) — inspect the output above or click DEBUG.`
+        });
         finishOpStatus('err', `INSTALL DEPS FAILED (exit ${d.exit_code}) — inspect output or click DEBUG`, d.duration_ms);
       }
-      await loadFileManager(FM_CWD);
     }
   } catch (e) {
     logClientDebug('INSTALL DEPS', false, String(e));
@@ -2806,8 +3071,7 @@ async function runInstallDeps(pendingAfter = null) {
     setTerminalOutput('[INSTALL DEPS ERROR]\n' + e);
   } finally {
     await refreshTelemetry();
-    fmInstallBtn.disabled = !FM_HAS_RECIPE;
-    fmInstallBtn.textContent = FM_HAS_RECIPE ? (FM_DEPS_INSTALLED ? '✓ DEPS READY' : 'INSTALL DEPS') : 'NO RECIPE';
+    syncDepsButton();
   }
   if (installedOk && pendingAfter && pendingAfter.cmd) {
     wbInputEl.value = pendingAfter.cmd;
@@ -2832,7 +3096,7 @@ async function dumpDebugTrace() {
     const lines = [
       '[DEBUG TRACE — COPY & PASTE TO REPORT]',
       `SESSION : ${ACTIVE_SESSION ? `${ACTIVE_SESSION.manifest_id} (${ACTIVE_SESSION.session_id})` : 'none'}`,
-      `CWD     : /${FM_CWD}   |   RECIPE: ${FM_HAS_RECIPE ? (fmInstallBtn.title || 'detected') : 'none'}`,
+      `CWD     : /${FM_CWD}   |   RECIPE: ${FM_HAS_RECIPE ? (FM_RECIPE_DESC || 'detected') : 'none'}`,
       `TELEM   : EGRESS=${telEgressEl.textContent} | REQ=${telReqEl.textContent} | VIOL=${telViolEl.textContent} | SPEND=${telSpendEl.textContent}`,
       '',
       '--- SERVER EVENTS (last 20) ---',
@@ -2911,6 +3175,10 @@ async function openNativeTerminal(initialCmd = null) {
   } else {
     const d = await res.json();
     hideCallout();
+    if (payload.command) {
+      getCompletedActions().add(payload.command);
+      syncWorkbenchGuidance({ advanceInput: false });
+    }
     logClientDebug('OPEN TERMINAL', true, `${d.message}${payload.command ? ' :: ' + payload.command : ''}`);
     finishOpStatus('ok', 'NATIVE TERMINAL LAUNCHED · Close terminal when done, then run another action, click ← PRE-FLIGHT to CLONE TO MACHINE, or DESTROY SESSION', null);
     setTerminalOutput(
@@ -2923,7 +3191,11 @@ async function openNativeTerminal(initialCmd = null) {
   }
 }
 
-wbTermBtn.addEventListener('click', () => openNativeTerminal(null));
+wbTermBtn.addEventListener('click', () => {
+  const g = computeNextGuidance();
+  const cmd = g.kind === 'terminal' ? g.cmd : (isLongRunningServerCmd(wbInputEl.value) ? wbInputEl.value.trim() : null);
+  openNativeTerminal(cmd);
+});
 
 wbCopyBtn.addEventListener('click', async () => {
   if (!ACTIVE_SESSION) return;
@@ -2966,7 +3238,9 @@ wbDestroyBtn.addEventListener('click', async () => {
       body: JSON.stringify({ session_id: sid })
     });
     if (res.status === 404) {
-      ACTIVE_SESSION = null;
+      if (ACTIVE_SESSION) WB_SESSION_COMPLETED.delete(ACTIVE_SESSION.session_id);
+  WB_REPO_ACTIONS = [];
+  ACTIVE_SESSION = null;
       await refreshSessions();
       showPreflightMode();
       consoleEl.className = 'console-well chamfer-box';
