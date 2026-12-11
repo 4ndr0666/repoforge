@@ -3162,11 +3162,20 @@ async function openNativeTerminal(initialCmd = null) {
   if (!ACTIVE_SESSION) return;
   const payload = { session_id: ACTIVE_SESSION.session_id };
   if (initialCmd && initialCmd.trim()) payload.command = initialCmd.trim();
-  const res = await fetch('/api/try/open-terminal', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload)
-  });
+  startOpStatus('LAUNCHING NATIVE TERMINAL...', payload.command ? `Opening isolated terminal for ${payload.command}` : 'Opening isolated sandbox terminal');
+  let res;
+  try {
+    res = await fetch('/api/try/open-terminal', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+  } catch (e) {
+    logClientDebug('OPEN TERMINAL', false, String(e));
+    finishOpStatus('err', 'TERMINAL LAUNCH FAILED · Network error', null);
+    setTerminalOutput('[DESKTOP TERMINAL]\n' + String(e));
+    return;
+  }
   if (!res.ok) {
     const err = await res.text();
     logClientDebug('OPEN TERMINAL', false, `HTTP ${res.status}: ${err}`);

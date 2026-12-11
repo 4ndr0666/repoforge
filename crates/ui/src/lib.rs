@@ -1023,7 +1023,10 @@ async fn post_try_open_terminal(
         );
         return Err((StatusCode::NOT_FOUND, msg));
     };
-    match session.launch_desktop_terminal(req.command.as_deref()) {
+    match session
+        .launch_desktop_terminal(req.command.as_deref())
+        .await
+    {
         Ok(message) => {
             state.record_debug(
                 "POST /api/try/open-terminal",

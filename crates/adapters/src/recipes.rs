@@ -693,7 +693,7 @@ impl LiveTrySession {
             .cloned()
             .unwrap_or_else(|| "$PATH".to_string());
         let isolated_shell_cmd = format!(
-            "env -i TERM=\"${{TERM:-xterm-256color}}\" HOME='{}' XDG_CONFIG_HOME='{}' XDG_DATA_HOME='{}' XDG_CACHE_HOME='{}' TMPDIR='{}' HTTP_PROXY='{}' HTTPS_PROXY='{}' NO_PROXY='127.0.0.1,localhost,::1' no_proxy='127.0.0.1,localhost,::1' PATH='{}' bash -c 'cd \"{}\" && exec bash'",
+            "env -i TERM=\"${{TERM:-xterm-256color}}\" HOME='{}' XDG_CONFIG_HOME='{}' XDG_DATA_HOME='{}' XDG_CACHE_HOME='{}' TMPDIR='{}' HTTP_PROXY='{}' HTTPS_PROXY='{}' NO_PROXY='127.0.0.1,localhost,::1' no_proxy='127.0.0.1,localhost,::1' PATH='{}' bash -c 'cd \"{}\" && exec bash --noprofile --norc -i'",
             sandbox.paths.home.display(),
             sandbox.paths.xdg_config.display(),
             sandbox.paths.xdg_data.display(),
@@ -1052,8 +1052,9 @@ impl LiveTrySession {
 
     /// Write a self-contained novice-friendly launcher script inside the sandbox tmp dir
     /// that prints the sandbox banner, optionally executes an initial command, and keeps an
-    /// interactive shell open so the window never vanishes unexpectedly.
-    fn write_terminal_launcher(&self, initial_cmd: Option<&str>) -> Result<PathBuf, String> {
+    /// isolated interactive bash shell open (`--noprofile --norc -i`) so host Zsh/Bash dotfiles
+    /// can never crash, hijack, or prematurely close the sandbox window.
+    pub fn write_terminal_launcher(&self, initial_cmd: Option<&str>) -> Result<PathBuf, String> {
         let ext = if cfg!(target_os = "macos") {
             "command"
         } else {
@@ -1065,10 +1066,18 @@ impl LiveTrySession {
             .tmp_dir
             .join(format!("repoforge-terminal.{ext}"));
         let pid_file = self.sandbox.paths.root.join("terminal_pids.txt");
+        let short_repo = self
+            .info
+            .manifest_id
+            .rsplit('/')
+            .next()
+            .unwrap_or(&self.info.manifest_id)
+            .replace('\'', "");
         let mut body = String::new();
         body.push_str("#!/usr/bin/env bash\n");
         body.push_str("set +e\n");
         body.push_str(&format!("echo $$ >> '{}'\n", pid_file.display()));
+        body.push_str("unset ZDOTDIR ENV BASH_ENV PROMPT_COMMAND\n");
         body.push_str(&format!(
             "export HOME='{}' XDG_CONFIG_HOME='{}' XDG_DATA_HOME='{}' XDG_CACHE_HOME='{}' TMPDIR='{}'\n",
             self.sandbox.paths.home.display(),
@@ -1081,7 +1090,13 @@ impl LiveTrySession {
             let safe_v = v.replace('\'', "'\"'\"'");
             body.push_str(&format!("export {k}='{safe_v}'\n"));
         }
-        body.push_str(&format!("cd '{}'\n", self.sandbox.paths.work_dir.display()));
+        body.push_str(&format!(
+            "export PS1='\\[\\033[1;36m\\][repoforge:{short_repo}:\\W]\\$\\[\\033[0m\\] '\n"
+        ));
+        body.push_str(&format!(
+            "cd '{}' || true\n",
+            self.sandbox.paths.work_dir.display()
+        ));
         body.push_str("printf '\\033[1;36m=== REPOFORGE ISOLATED SANDBOX ===\\033[0m\\n'\n");
         body.push_str(&format!(
             "printf 'REPO   : %s\\nPROXY  : %s\\nWORK   : %s\\n' '{}' '{}' '{}'\n",
@@ -1104,7 +1119,9 @@ impl LiveTrySession {
                 "printf '\\n\\033[1;36m[REPOFORGE] Command finished (exit %d). Interactive sandbox shell is ready -- run more commands, type exit, or close this window to return to RepoForge.\\033[0m\\n' \"$?\"\n",
             );
         }
-        body.push_str("exec \"${SHELL:-bash}\" -i\n");
+        body.push_str(
+            "if command -v bash >/dev/null 2>&1; then exec bash --noprofile --norc -i; else exec sh -i; fi\n",
+        );
 
         fs::write(&script_path, body)
             .map_err(|e| format!("failed to write terminal launcher: {e}"))?;
@@ -1116,26 +1133,112 @@ impl LiveTrySession {
         Ok(script_path)
     }
 
+    async fn spawn_and_verify_terminal(
+        &mut self,
+        bin: &str,
+        args: &[&str],
+        launcher_str: &str,
+        label: &str,
+    ) -> Result<String, String> {
+        let before_pids = count_terminal_pids(&self.sandbox.paths.root);
+        let log_path = self.sandbox.paths.tmp_dir.join("terminal-launch.log");
+        let log_file = fs::File::create(&log_path)
+            .map_err(|e| format!("failed to create terminal log file: {e}"))?;
+        let log_err = log_file
+            .try_clone()
+            .map_err(|e| format!("failed to clone terminal log handle: {e}"))?;
+
+        let mut cmd = Command::new(bin);
+        cmd.args(args);
+        if !launcher_str.is_empty() {
+            cmd.arg(launcher_str);
+        }
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::from(log_file))
+            .stderr(Stdio::from(log_err))
+            .env_remove("KITTY_WINDOW_ID")
+            .env_remove("KITTY_PID")
+            .env_remove("KITTY_LISTEN_ON")
+            .env_remove("KITTY_PUBLIC_KEY");
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("failed to spawn {label}: {e}"))?;
+        let _ = self.sandbox.track_pid(child.id());
+
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let log_excerpt = read_terminal_launch_log(&log_path);
+                if !status.success() {
+                    let detail = if log_excerpt.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {log_excerpt}")
+                    };
+                    return Err(format!(
+                        "{label} exited immediately ({status}){detail}. Fallback: use COPY SHELL CMD."
+                    ));
+                }
+                // Some terminals (e.g. gnome-terminal, wezterm, macOS open) hand off to a
+                // window server and exit 0. Give the inner launcher script a brief window
+                // to record its shell PID before concluding whether launch succeeded.
+                if count_terminal_pids(&self.sandbox.paths.root) <= before_pids {
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                }
+                if count_terminal_pids(&self.sandbox.paths.root) <= before_pids
+                    && !log_excerpt.is_empty()
+                {
+                    return Err(format!(
+                        "{label} exited without starting sandbox shell: {log_excerpt}. Fallback: use COPY SHELL CMD."
+                    ));
+                }
+                Ok(format!(
+                    "Launched {label} inside isolated sandbox (tracked for clean DESTROY SESSION)."
+                ))
+            }
+            Ok(None) => {
+                // Reap the terminal process asynchronously when the user closes it so we
+                // never leave <defunct> zombie processes behind.
+                tokio::task::spawn_blocking(move || {
+                    let _ = child.wait();
+                });
+                Ok(format!(
+                    "Launched {label} inside isolated sandbox (tracked for clean DESTROY SESSION)."
+                ))
+            }
+            Err(e) => Err(format!("failed to verify {label} liveness: {e}")),
+        }
+    }
+
     /// Best-effort cross-OS launch of a native host terminal emulator directly inside the isolated sandbox.
-    /// Tracks both the spawned terminal PID and inner shell PID so DESTROY SESSION and GC ORPHANS
-    /// cleanly kill the server and close the terminal window with zero residue.
-    pub fn launch_desktop_terminal(&mut self, initial_cmd: Option<&str>) -> Result<String, String> {
+    /// Detaches into its own process group, strips parent Kitty session vars, executes via explicit `bash`,
+    /// verifies the process stays alive (capturing stderr on immediate exit), and tracks both the terminal
+    /// and inner shell PIDs so DESTROY SESSION and GC ORPHANS cleanly close the window with zero residue.
+    pub async fn launch_desktop_terminal(
+        &mut self,
+        initial_cmd: Option<&str>,
+    ) -> Result<String, String> {
         let launcher = self.write_terminal_launcher(initial_cmd)?;
         let launcher_str = launcher.display().to_string();
 
         if let Ok(custom) = std::env::var("REPOFORGE_TERMINAL") {
             let bin = custom.trim();
             if !bin.is_empty() && crate::binary_exists_on_path(bin) {
-                let child = Command::new(bin)
-                    .args(["-e", &launcher_str])
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
-                    .map_err(|e| format!("failed to spawn REPOFORGE_TERMINAL ({bin}): {e}"))?;
-                let _ = self.sandbox.track_pid(child.id());
-                return Ok(format!(
-                    "Launched {bin} (REPOFORGE_TERMINAL) inside isolated sandbox (tracked for clean DESTROY SESSION)."
-                ));
+                let args = terminal_launch_args(bin);
+                return self
+                    .spawn_and_verify_terminal(
+                        bin,
+                        args,
+                        &launcher_str,
+                        &format!("{bin} (REPOFORGE_TERMINAL)"),
+                    )
+                    .await;
             }
         }
 
@@ -1146,16 +1249,14 @@ impl LiveTrySession {
             } else {
                 "Terminal"
             };
-            let child = Command::new("open")
-                .args(["-a", app, &launcher_str])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|e| format!("failed to open macOS {app}: {e}"))?;
-            let _ = self.sandbox.track_pid(child.id());
-            return Ok(format!(
-                "Launched macOS {app} inside isolated sandbox (tracked for clean DESTROY SESSION)."
-            ));
+            return self
+                .spawn_and_verify_terminal(
+                    "open",
+                    &["-a", app],
+                    &launcher_str,
+                    &format!("macOS {app}"),
+                )
+                .await;
         }
 
         #[cfg(target_os = "windows")]
@@ -1167,71 +1268,46 @@ impl LiveTrySession {
                 .map(|c| format!("{c} & "))
                 .unwrap_or_default();
             if crate::binary_exists_on_path("wt.exe") {
-                let child = Command::new("wt.exe")
-                    .args([
-                        "-d",
-                        &work,
-                        "cmd",
-                        "/K",
-                        &format!("{run_tail}echo RepoForge Sandbox Ready"),
-                    ])
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
-                    .map_err(|e| format!("failed to spawn Windows Terminal (wt.exe): {e}"))?;
-                let _ = self.sandbox.track_pid(child.id());
-                return Ok(
-                    "Launched Windows Terminal (wt.exe) inside isolated sandbox (tracked for clean DESTROY SESSION)."
-                        .to_string(),
-                );
+                let tail = format!("{run_tail}echo RepoForge Sandbox Ready");
+                return self
+                    .spawn_and_verify_terminal(
+                        "wt.exe",
+                        &["-d", &work, "cmd", "/K", &tail],
+                        "",
+                        "Windows Terminal (wt.exe)",
+                    )
+                    .await;
             }
-            let child = Command::new("cmd.exe")
-                .args([
-                    "/C",
-                    "start",
-                    "RepoForge Sandbox",
-                    "cmd",
-                    "/K",
-                    &format!("cd /d \"{work}\" & {run_tail}echo RepoForge Sandbox Ready"),
-                ])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|e| format!("failed to spawn cmd.exe: {e}"))?;
-            let _ = self.sandbox.track_pid(child.id());
-            return Ok(
-                "Launched Windows Command Prompt inside isolated sandbox (tracked for clean DESTROY SESSION)."
-                    .to_string(),
-            );
+            let tail = format!("cd /d \"{work}\" & {run_tail}echo RepoForge Sandbox Ready");
+            return self
+                .spawn_and_verify_terminal(
+                    "cmd.exe",
+                    &["/C", "start", "RepoForge Sandbox", "cmd", "/K", &tail],
+                    "",
+                    "Windows Command Prompt",
+                )
+                .await;
         }
 
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
-            let candidates: &[(&str, &[&str])] = &[
-                ("kitty", &["--"]),
-                ("alacritty", &["-e"]),
-                ("foot", &["--"]),
-                ("wezterm", &["start", "--"]),
-                ("ghostty", &["-e"]),
-                ("gnome-terminal", &["--"]),
-                ("konsole", &["-e"]),
-                ("xfce4-terminal", &["-x"]),
-                ("xterm", &["-e"]),
+            let candidates: &[&str] = &[
+                "kitty",
+                "alacritty",
+                "foot",
+                "wezterm",
+                "ghostty",
+                "gnome-terminal",
+                "konsole",
+                "xfce4-terminal",
+                "xterm",
             ];
-            for (bin, args) in candidates {
+            for bin in candidates {
                 if crate::binary_exists_on_path(bin) {
-                    let mut cmd = Command::new(bin);
-                    cmd.args(*args)
-                        .arg(&launcher_str)
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null());
-                    let child = cmd
-                        .spawn()
-                        .map_err(|e| format!("failed to spawn {bin}: {e}"))?;
-                    let _ = self.sandbox.track_pid(child.id());
-                    return Ok(format!(
-                        "Launched {bin} inside isolated sandbox (tracked for clean DESTROY SESSION)."
-                    ));
+                    let args = terminal_launch_args(bin);
+                    return self
+                        .spawn_and_verify_terminal(bin, args, &launcher_str, bin)
+                        .await;
                 }
             }
             Err("No supported desktop terminal found on PATH (set REPOFORGE_TERMINAL or use Copy Shell Cmd).".to_string())
@@ -1264,6 +1340,45 @@ impl LiveTrySession {
             egress_violations: snap.egress_violations,
             measured_token_spend_usd: snap.measured_spend_usd,
         }
+    }
+}
+
+pub fn terminal_launch_args(bin: &str) -> &'static [&'static str] {
+    let base = Path::new(bin)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(bin);
+    match base {
+        "kitty" => &["--single-instance=no", "--", "bash"],
+        "alacritty" => &["-e", "bash"],
+        "foot" => &["--", "bash"],
+        "wezterm" => &["start", "--", "bash"],
+        "ghostty" => &["-e", "bash"],
+        "gnome-terminal" => &["--", "bash"],
+        "konsole" => &["-e", "bash"],
+        "xfce4-terminal" => &["-x", "bash"],
+        "xterm" => &["-e", "bash"],
+        _ => &["-e", "bash"],
+    }
+}
+
+fn count_terminal_pids(sandbox_root: &Path) -> usize {
+    fs::read_to_string(sandbox_root.join("terminal_pids.txt"))
+        .map(|s| s.lines().filter(|l| !l.trim().is_empty()).count())
+        .unwrap_or(0)
+}
+
+fn read_terminal_launch_log(log_path: &Path) -> String {
+    let raw = fs::read_to_string(log_path).unwrap_or_default();
+    let trimmed = raw.trim();
+    if trimmed.len() <= 600 {
+        trimmed.to_string()
+    } else {
+        let mut start = trimmed.len() - 600;
+        while !trimmed.is_char_boundary(start) {
+            start += 1;
+        }
+        trimmed[start..].to_string()
     }
 }
 
@@ -1488,5 +1603,85 @@ name = 'x'
         };
         let env = build_language_env(AdapterKind::Container, &paths, "http://127.0.0.1:9999");
         assert_eq!(env.get("PYTHONNOUSERSITE").map(String::as_str), Some("1"));
+    }
+
+    #[test]
+    fn terminal_launch_args_uses_single_instance_no_for_kitty_and_explicit_bash() {
+        assert_eq!(
+            terminal_launch_args("kitty"),
+            &["--single-instance=no", "--", "bash"]
+        );
+        assert_eq!(
+            terminal_launch_args("/usr/bin/kitty"),
+            &["--single-instance=no", "--", "bash"]
+        );
+        assert_eq!(terminal_launch_args("alacritty"), &["-e", "bash"]);
+        assert_eq!(terminal_launch_args("foot"), &["--", "bash"]);
+        assert_eq!(terminal_launch_args("wezterm"), &["start", "--", "bash"]);
+        assert_eq!(terminal_launch_args("custom-term"), &["-e", "bash"]);
+    }
+
+    #[tokio::test]
+    async fn terminal_launcher_script_is_valid_bash_and_detects_immediate_exit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let raw_toml = r#"
+schema_version = "1.0"
+id = "test/terminal-probe"
+name = "terminal-probe"
+category = "test"
+subcategory = "agent_skill"
+episode = "2026-12-11"
+repo_url = "https://github.com/test/terminal-probe"
+commit_sha = "1111111111111111111111111111111111111111"
+adapter = "agent_skill"
+os_matrix = ["linux", "macos", "windows"]
+provision_cmd = ["sh", "-c", "printf ready > ready.txt"]
+"#;
+        let manifest = RepoManifest::parse_and_validate(raw_toml).unwrap();
+        let mut session = LiveTrySession::start(&manifest, tmp.path(), HostOs::Linux)
+            .await
+            .expect("start offline session");
+
+        let script = session
+            .write_terminal_launcher(Some("echo sandbox-ok"))
+            .expect("write terminal launcher");
+        let body = fs::read_to_string(&script).unwrap();
+        assert!(body.contains("unset ZDOTDIR ENV BASH_ENV PROMPT_COMMAND"));
+        assert!(body.contains("exec bash --noprofile --norc -i"));
+        assert!(body.contains("terminal_pids.txt"));
+
+        #[cfg(unix)]
+        {
+            let syntax = Command::new("bash")
+                .args(["-n", &script.display().to_string()])
+                .status()
+                .expect("run bash -n");
+            assert!(
+                syntax.success(),
+                "generated terminal launcher must pass bash -n"
+            );
+
+            let fail_res = session
+                .spawn_and_verify_terminal(
+                    "sh",
+                    &["-c", "echo simulated-kitty-crash >&2; exit 1"],
+                    "",
+                    "fake-kitty",
+                )
+                .await;
+            let err = fail_res.expect_err("immediate non-zero exit must return Err");
+            assert!(
+                err.contains("exited immediately") && err.contains("simulated-kitty-crash"),
+                "unexpected error message: {err}"
+            );
+
+            let live_res = session
+                .spawn_and_verify_terminal("sh", &["-c", "sleep 2"], "", "fake-live-kitty")
+                .await;
+            assert!(live_res.is_ok(), "live terminal must succeed: {live_res:?}");
+        }
+
+        let report = session.destroy();
+        assert!(report.teardown_diff_clean);
     }
 }
