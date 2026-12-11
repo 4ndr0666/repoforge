@@ -158,6 +158,19 @@ pub fn prepend_dirs_to_path(extra_env: &mut BTreeMap<String, String>, dirs: &[Pa
 /// 3. Otherwise auto-bootstraps `uv` inside `<state_dir>/tools/` with zero host pollution:
 ///    - Primary: `python3`/`python -m venv <state_dir>/tools/uv-venv` + `pip install uv` (Linux/macOS/Windows, PEP 668 safe).
 ///    - Fallback: official Astral unmanaged installer with `UV_UNMANAGED_INSTALL=<state_dir>/tools/bin` + `UV_NO_MODIFY_PATH=1`.
+fn format_cmd_output(o: &std::process::Output) -> String {
+    let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+    let out = String::from_utf8_lossy(&o.stdout).trim().to_string();
+    let raw = if !err.is_empty() { err } else { out };
+    let chars: Vec<char> = raw.chars().collect();
+    if chars.len() > 240 {
+        let tail: String = chars[chars.len() - 240..].iter().collect();
+        format!("...{tail}")
+    } else {
+        raw
+    }
+}
+
 pub async fn ensure_uv_available(
     state_dir: &Path,
     host_os: HostOs,
@@ -215,7 +228,7 @@ pub async fn ensure_uv_available(
                         errors.push(format!(
                             "pip install uv exited {:?}: {}",
                             po.status.code(),
-                            String::from_utf8_lossy(&po.stderr).trim()
+                            format_cmd_output(&po)
                         ));
                     }
                     Err(e) => errors.push(format!("pip spawn error: {e}")),
@@ -225,8 +238,52 @@ pub async fn ensure_uv_available(
                 errors.push(format!(
                     "{py} -m venv exited {:?}: {}",
                     o.status.code(),
-                    String::from_utf8_lossy(&o.stderr).trim()
+                    format_cmd_output(&o)
                 ));
+                // Strategy 1b (Debian/Ubuntu ensurepip-free fallback): install uv directly into
+                // `<state_dir>/tools/uv-venv` via `pip install --prefix` (uv ships as a self-contained binary).
+                let _ = std::fs::remove_dir_all(&venv_dir);
+                let _ = std::fs::create_dir_all(&venv_dir);
+                let pip_prefix = tokio::process::Command::new(py)
+                    .args([
+                        "-m",
+                        "pip",
+                        "install",
+                        "--disable-pip-version-check",
+                        "--no-input",
+                        "--quiet",
+                        "--no-warn-script-location",
+                        "--prefix",
+                    ])
+                    .arg(&venv_dir)
+                    .arg("uv")
+                    .output()
+                    .await;
+                match pip_prefix {
+                    Ok(po) if po.status.success() => {
+                        let bin_candidates = [
+                            managed_uv_venv_bin_dir(&abs_state),
+                            venv_dir.join("local").join("bin"),
+                        ];
+                        for cand in bin_candidates {
+                            if cand.join(uv_binary_name()).is_file() {
+                                return Ok(Some(resolve_absolute_dir(&cand)));
+                            }
+                        }
+                        errors.push(
+                            "pip --prefix uv succeeded but uv binary was not found in prefix bin"
+                                .to_string(),
+                        );
+                    }
+                    Ok(po) => {
+                        errors.push(format!(
+                            "{py} -m pip --prefix uv exited {:?}: {}",
+                            po.status.code(),
+                            format_cmd_output(&po)
+                        ));
+                    }
+                    Err(e) => errors.push(format!("{py} -m pip --prefix spawn error: {e}")),
+                }
             }
             Err(e) => errors.push(format!("{py} -m venv spawn error: {e}")),
         }
@@ -255,7 +312,7 @@ pub async fn ensure_uv_available(
                     Ok(o) => errors.push(format!(
                         "astral install.sh exited {:?}: {}",
                         o.status.code(),
-                        String::from_utf8_lossy(&o.stderr).trim()
+                        format_cmd_output(&o)
                     )),
                     Err(e) => errors.push(format!("astral install.sh spawn error: {e}")),
                 }
@@ -284,7 +341,7 @@ pub async fn ensure_uv_available(
                     Ok(o) => errors.push(format!(
                         "astral install.ps1 exited {:?}: {}",
                         o.status.code(),
-                        String::from_utf8_lossy(&o.stderr).trim()
+                        format_cmd_output(&o)
                     )),
                     Err(e) => errors.push(format!("astral install.ps1 spawn error: {e}")),
                 }
@@ -327,6 +384,11 @@ pub fn find_managed_or_user_bin_dir(bin: &str, state_dir: &Path) -> Option<PathB
     let fname = exe_name(bin);
     let mut candidates = vec![
         managed_uv_venv_bin_dir(state_dir),
+        state_dir
+            .join("tools")
+            .join("uv-venv")
+            .join("local")
+            .join("bin"),
         managed_py_tools_bin_dir(state_dir),
         managed_zig_dir(state_dir),
         managed_uv_standalone_dir(state_dir),
@@ -472,6 +534,53 @@ pub async fn ensure_python_cli_tool(
         .find(|b| binary_exists_on_path(b))
         .ok_or_else(|| format!("python3/python not found on PATH to auto-bootstrap {bin}"))?;
 
+    let venv_py = venv_bin.join(if cfg!(windows) {
+        "python.exe"
+    } else {
+        "python"
+    });
+
+    // Primary path: use `uv` (already on PATH or auto-bootstrapped) so Debian/Ubuntu hosts
+    // without `python3-venv`/`ensurepip` still bootstrap Python CLI tools cleanly.
+    let uv_bin: Option<PathBuf> = if binary_exists_on_path("uv") {
+        Some(PathBuf::from(uv_binary_name()))
+    } else if let Ok(Some(dir)) = ensure_uv_available(&abs_state, HostOs::current()).await {
+        Some(dir.join(uv_binary_name()))
+    } else {
+        None
+    };
+
+    if let Some(uv) = uv_bin {
+        if !venv_py.is_file() {
+            let _ = std::fs::remove_dir_all(&venv_dir);
+            let o = tokio::process::Command::new(&uv)
+                .args(["venv", "--clear"])
+                .arg(&venv_dir)
+                .output()
+                .await
+                .map_err(|e| format!("uv venv spawn error: {e}"))?;
+            if !o.status.success() {
+                return Err(format!("uv venv failed: {}", format_cmd_output(&o)));
+            }
+        }
+        let po = tokio::process::Command::new(&uv)
+            .args(["pip", "install", "--python"])
+            .arg(&venv_py)
+            .arg(pip_pkg)
+            .output()
+            .await
+            .map_err(|e| format!("uv pip install {pip_pkg} spawn error: {e}"))?;
+        if po.status.success() && venv_bin.join(exe_name(bin)).is_file() {
+            return Ok(Some(resolve_absolute_dir(&venv_bin)));
+        }
+        return Err(format!(
+            "uv pip install {pip_pkg} exited {:?}: {}",
+            po.status.code(),
+            format_cmd_output(&po)
+        ));
+    }
+
+    // Fallback path: standard `python3 -m venv` + `pip install`.
     if !venv_bin.is_dir() {
         let o = tokio::process::Command::new(py)
             .args(["-m", "venv"])
@@ -480,17 +589,9 @@ pub async fn ensure_python_cli_tool(
             .await
             .map_err(|e| format!("py-tools venv spawn error: {e}"))?;
         if !o.status.success() {
-            return Err(format!(
-                "{py} -m venv failed: {}",
-                String::from_utf8_lossy(&o.stderr).trim()
-            ));
+            return Err(format!("{py} -m venv failed: {}", format_cmd_output(&o)));
         }
     }
-    let venv_py = venv_bin.join(if cfg!(windows) {
-        "python.exe"
-    } else {
-        "python"
-    });
     let po = tokio::process::Command::new(&venv_py)
         .args([
             "-m",
@@ -510,7 +611,7 @@ pub async fn ensure_python_cli_tool(
         Err(format!(
             "pip install {pip_pkg} exited {:?}: {}",
             po.status.code(),
-            String::from_utf8_lossy(&po.stderr).trim()
+            format_cmd_output(&po)
         ))
     }
 }
@@ -984,6 +1085,24 @@ mod tests {
         assert_eq!(card.rubric.total, 100);
         assert_eq!(card.rubric.grade, "A");
         assert!(card.teardown_diff_clean);
+    }
+
+    #[test]
+    fn format_cmd_output_falls_back_to_stdout_and_preserves_tail() {
+        let status = std::process::Command::new("sh")
+            .args(["-c", "exit 1"])
+            .status()
+            .expect("sh exit 1");
+        let long_stdout = format!("{}ROOT_CAUSE_TAIL", "x".repeat(300));
+        let out = std::process::Output {
+            status,
+            stdout: long_stdout.into_bytes(),
+            stderr: Vec::new(),
+        };
+        let formatted = format_cmd_output(&out);
+        assert!(formatted.starts_with("..."));
+        assert!(formatted.ends_with("ROOT_CAUSE_TAIL"));
+        assert!(formatted.chars().count() <= 243);
     }
 
     #[test]
