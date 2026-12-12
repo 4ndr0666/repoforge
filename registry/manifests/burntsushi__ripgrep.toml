@@ -1,0 +1,17 @@
+schema_version = "1.0"
+id = "BurntSushi/ripgrep"
+name = "ripgrep"
+category = "edge-case-matrix"
+subcategory = "native_guarded"
+episode = "2026-12-11"
+repo_url = "https://github.com/BurntSushi/ripgrep"
+commit_sha = "3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f"
+adapter = "native_guarded"
+os_matrix = ["linux", "macos", "windows"]
+required_env_keys = []
+declared_egress_domains = ["github.com", "crates.io", "static.crates.io", "index.crates.io"]
+budget_cap_usd = 0.00
+preflight_binaries = ["git", "cargo", "rustc"]
+provision_cmd = ['sh', '-c', 'git init -q && git fetch --depth 1 https://github.com/BurntSushi/ripgrep.git 3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f && git checkout -q FETCH_HEAD']
+smoke_probe_cmd = ['sh', '-c', 'test "$(git rev-parse HEAD)" = "3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f" && test -f Cargo.toml']
+notes = "Pure Rust CLI workspace; tests isolated CARGO_HOME/CARGO_TARGET_DIR and host RUSTUP_HOME reuse"

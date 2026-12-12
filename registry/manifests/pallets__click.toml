@@ -1,0 +1,17 @@
+schema_version = "1.0"
+id = "pallets/click"
+name = "click"
+category = "edge-case-matrix"
+subcategory = "uv_python"
+episode = "2026-12-11"
+repo_url = "https://github.com/pallets/click"
+commit_sha = "656c391b60c93f2cb052967f7e9c66a8d678900d"
+adapter = "uv_python"
+os_matrix = ["linux", "macos", "windows"]
+required_env_keys = []
+declared_egress_domains = ["github.com", "pypi.org", "files.pythonhosted.org"]
+budget_cap_usd = 0.00
+preflight_binaries = ["git", "python3", "uv"]
+provision_cmd = ['sh', '-c', 'git init -q && git fetch --depth 1 https://github.com/pallets/click.git 656c391b60c93f2cb052967f7e9c66a8d678900d && git checkout -q FETCH_HEAD']
+smoke_probe_cmd = ['sh', '-c', 'test "$(git rev-parse HEAD)" = "656c391b60c93f2cb052967f7e9c66a8d678900d" && test -f pyproject.toml']
+notes = "Pure Python pyproject.toml package; tests ensurepip-free uv venv install and pytest execution"

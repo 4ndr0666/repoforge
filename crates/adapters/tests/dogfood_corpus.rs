@@ -14,7 +14,7 @@ fn registry_manifests_dir() -> PathBuf {
 }
 
 #[tokio::test]
-async fn all_13_july10_dogfood_manifests_parse_sign_and_gate_cleanly() {
+async fn all_23_curated_manifests_parse_sign_and_gate_cleanly() {
     let dir = registry_manifests_dir();
     let mut paths: Vec<PathBuf> = fs::read_dir(&dir)
         .expect("read registry/manifests")
@@ -25,8 +25,8 @@ async fn all_13_july10_dogfood_manifests_parse_sign_and_gate_cleanly() {
 
     assert_eq!(
         paths.len(),
-        13,
-        "expected exactly 13 July 10 dogfood manifests in {}",
+        23,
+        "expected exactly 23 curated manifests in {}",
         dir.display()
     );
 
@@ -56,13 +56,34 @@ async fn all_13_july10_dogfood_manifests_parse_sign_and_gate_cleanly() {
         let manifest = RepoManifest::parse_and_validate(&text)
             .unwrap_or_else(|e| panic!("manifest {} failed validation: {e}", path.display()));
 
-        if manifest.id == "steipete/CodexBar" {
-            let card = execute_manifest(&manifest, &raw, state_tmp.path(), HostOs::Linux).await;
-            assert_eq!(card.verdict, Verdict::UnsupportedOs);
-        } else if manifest.id == "asgeirtj/system_prompts_leaks" {
-            let card = execute_manifest(&manifest, &raw, state_tmp.path(), HostOs::current()).await;
-            assert_eq!(card.verdict, Verdict::Pass);
-            assert!(card.teardown_diff_clean);
+        match manifest.id.as_str() {
+            "steipete/CodexBar" => {
+                let card = execute_manifest(&manifest, &raw, state_tmp.path(), HostOs::Linux).await;
+                assert_eq!(card.verdict, Verdict::UnsupportedOs);
+            }
+            "microsoft/PowerToys" => {
+                let card_linux =
+                    execute_manifest(&manifest, &raw, state_tmp.path(), HostOs::Linux).await;
+                assert_eq!(card_linux.verdict, Verdict::UnsupportedOs);
+                let card_mac =
+                    execute_manifest(&manifest, &raw, state_tmp.path(), HostOs::Macos).await;
+                assert_eq!(card_mac.verdict, Verdict::UnsupportedOs);
+            }
+            "firecracker-microvm/firecracker" => {
+                let card_mac =
+                    execute_manifest(&manifest, &raw, state_tmp.path(), HostOs::Macos).await;
+                assert_eq!(card_mac.verdict, Verdict::UnsupportedOs);
+                let card_win =
+                    execute_manifest(&manifest, &raw, state_tmp.path(), HostOs::Windows).await;
+                assert_eq!(card_win.verdict, Verdict::UnsupportedOs);
+            }
+            "asgeirtj/system_prompts_leaks" | "anthropics/prompt-eng-interactive-tutorial" => {
+                let card =
+                    execute_manifest(&manifest, &raw, state_tmp.path(), HostOs::current()).await;
+                assert_eq!(card.verdict, Verdict::Pass);
+                assert!(card.teardown_diff_clean);
+            }
+            _ => {}
         }
     }
 }

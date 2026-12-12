@@ -1,0 +1,17 @@
+schema_version = "1.0"
+id = "psf/requests"
+name = "requests"
+category = "edge-case-matrix"
+subcategory = "uv_python"
+episode = "2026-12-11"
+repo_url = "https://github.com/psf/requests"
+commit_sha = "76dfda3dbbe33933fa68700320ad889a3b97aa6a"
+adapter = "uv_python"
+os_matrix = ["linux", "macos", "windows"]
+required_env_keys = []
+declared_egress_domains = ["github.com", "pypi.org", "files.pythonhosted.org"]
+budget_cap_usd = 0.00
+preflight_binaries = ["git", "python3", "uv"]
+provision_cmd = ['sh', '-c', 'git init -q && git fetch --depth 1 https://github.com/psf/requests.git 76dfda3dbbe33933fa68700320ad889a3b97aa6a && git checkout -q FETCH_HEAD']
+smoke_probe_cmd = ['sh', '-c', 'test "$(git rev-parse HEAD)" = "76dfda3dbbe33933fa68700320ad889a3b97aa6a" && test -f pyproject.toml']
+notes = "Python HTTP library; tests proxy-scoped PyPI install and isolated PYTHONNOUSERSITE behavior"

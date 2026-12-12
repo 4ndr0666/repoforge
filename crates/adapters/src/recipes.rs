@@ -328,6 +328,7 @@ enum RecipeKind {
     Python,
     Node,
     Rust,
+    Go,
     Container,
 }
 
@@ -415,7 +416,19 @@ fn detect_python_recipe(work_dir: &Path) -> Option<(RecipeKind, &'static str, St
 }
 
 fn detect_node_recipe(work_dir: &Path) -> Option<(RecipeKind, &'static str, String)> {
-    if work_dir.join("package-lock.json").is_file() {
+    if work_dir.join("pnpm-lock.yaml").is_file() {
+        Some((
+            RecipeKind::Node,
+            "pnpm/npm install (Node.js)",
+            "if command -v pnpm >/dev/null 2>&1; then pnpm install --frozen-lockfile; else npm install --no-audit --no-fund; fi".to_string(),
+        ))
+    } else if work_dir.join("yarn.lock").is_file() {
+        Some((
+            RecipeKind::Node,
+            "yarn/npm install (Node.js)",
+            "if command -v yarn >/dev/null 2>&1; then yarn install --frozen-lockfile; else npm install --no-audit --no-fund; fi".to_string(),
+        ))
+    } else if work_dir.join("package-lock.json").is_file() {
         Some((
             RecipeKind::Node,
             "npm ci (Node.js)",
@@ -444,9 +457,22 @@ fn detect_rust_recipe(work_dir: &Path) -> Option<(RecipeKind, &'static str, Stri
     }
 }
 
+fn detect_go_recipe(work_dir: &Path) -> Option<(RecipeKind, &'static str, String)> {
+    if work_dir.join("go.mod").is_file() {
+        Some((
+            RecipeKind::Go,
+            "go mod download (Go)",
+            "go mod download".to_string(),
+        ))
+    } else {
+        None
+    }
+}
+
 fn detect_container_recipe(work_dir: &Path) -> Option<(RecipeKind, &'static str, String)> {
     if work_dir.join("Dockerfile").is_file()
         || work_dir.join("docker-compose.yml").is_file()
+        || work_dir.join("docker-compose.yaml").is_file()
         || work_dir.join("compose.yaml").is_file()
     {
         Some((
@@ -468,16 +494,20 @@ fn detect_recipe_spec_for_adapter(
         AdapterKind::UvPython => detect_python_recipe(work_dir)
             .or_else(|| detect_node_recipe(work_dir))
             .or_else(|| detect_rust_recipe(work_dir))
+            .or_else(|| detect_go_recipe(work_dir))
             .or_else(|| detect_container_recipe(work_dir)),
         AdapterKind::NodeEphemeral => detect_node_recipe(work_dir)
             .or_else(|| detect_python_recipe(work_dir))
             .or_else(|| detect_rust_recipe(work_dir))
+            .or_else(|| detect_go_recipe(work_dir))
             .or_else(|| detect_container_recipe(work_dir)),
         AdapterKind::Container => detect_container_recipe(work_dir)
             .or_else(|| detect_python_recipe(work_dir))
             .or_else(|| detect_node_recipe(work_dir))
-            .or_else(|| detect_rust_recipe(work_dir)),
+            .or_else(|| detect_rust_recipe(work_dir))
+            .or_else(|| detect_go_recipe(work_dir)),
         AdapterKind::NativeGuarded | AdapterKind::AgentSkill => detect_rust_recipe(work_dir)
+            .or_else(|| detect_go_recipe(work_dir))
             .or_else(|| detect_python_recipe(work_dir))
             .or_else(|| detect_node_recipe(work_dir))
             .or_else(|| detect_container_recipe(work_dir)),
@@ -490,6 +520,7 @@ fn recipe_kind_is_installed(kind: RecipeKind, work_dir: &Path, sandbox_root: &Pa
         RecipeKind::Python => sandbox_root.join("venv").is_dir(),
         RecipeKind::Node => work_dir.join("node_modules").is_dir(),
         RecipeKind::Rust => sandbox_root.join("target").is_dir(),
+        RecipeKind::Go => sandbox_root.join("xdg_cache/gomod").is_dir(),
     }
 }
 
@@ -514,6 +545,7 @@ pub fn check_deps_installed(work_dir: &Path, sandbox_root: &Path) -> bool {
     let spec = detect_node_recipe(work_dir)
         .or_else(|| detect_python_recipe(work_dir))
         .or_else(|| detect_rust_recipe(work_dir))
+        .or_else(|| detect_go_recipe(work_dir))
         .or_else(|| detect_container_recipe(work_dir));
     match spec {
         None => true,
@@ -536,6 +568,7 @@ pub fn detect_install_recipe_for_dir(work_dir: &Path) -> Option<(&'static str, S
     detect_node_recipe(work_dir)
         .or_else(|| detect_python_recipe(work_dir))
         .or_else(|| detect_rust_recipe(work_dir))
+        .or_else(|| detect_go_recipe(work_dir))
         .or_else(|| detect_container_recipe(work_dir))
         .map(|(_, label, cmd)| (label, cmd))
 }
@@ -1012,7 +1045,7 @@ impl LiveTrySession {
         let Some((_label, cmd)) =
             detect_install_recipe_for_adapter(self.info.adapter, &self.sandbox.paths.work_dir)
         else {
-            return Err("No automated language recipe detected (no package.json, pyproject.toml, requirements.txt, Cargo.toml, or Dockerfile found).".to_string());
+            return Err("No automated language recipe detected (no package.json, pyproject.toml, requirements.txt, Cargo.toml, go.mod, or Dockerfile found).".to_string());
         };
         if cmd.starts_with("uv ") {
             match crate::ensure_uv_available(&self.state_dir, self.host_os).await {
@@ -1683,5 +1716,53 @@ provision_cmd = ["sh", "-c", "printf ready > ready.txt"]
 
         let report = session.destroy();
         assert!(report.teardown_diff_clean);
+    }
+
+    #[test]
+    fn detect_install_recipe_supports_go_pnpm_and_yarn() {
+        let tmp_go = tempfile::tempdir().unwrap();
+        let root_go = tmp_go.path();
+        let work_go = root_go.join("work");
+        fs::create_dir_all(&work_go).unwrap();
+        fs::write(
+            work_go.join("go.mod"),
+            "module example.com/fzf\n\ngo 1.22\n",
+        )
+        .unwrap();
+        let (label, cmd) =
+            detect_install_recipe_for_adapter(AdapterKind::NativeGuarded, &work_go).unwrap();
+        assert_eq!(label, "go mod download (Go)");
+        assert_eq!(cmd, "go mod download");
+        assert!(!check_deps_installed_for_adapter(
+            AdapterKind::NativeGuarded,
+            &work_go,
+            root_go
+        ));
+        fs::create_dir_all(root_go.join("xdg_cache/gomod")).unwrap();
+        assert!(check_deps_installed_for_adapter(
+            AdapterKind::NativeGuarded,
+            &work_go,
+            root_go
+        ));
+
+        let tmp_pnpm = tempfile::tempdir().unwrap();
+        fs::write(
+            tmp_pnpm.path().join("pnpm-lock.yaml"),
+            "lockfileVersion: 9\n",
+        )
+        .unwrap();
+        fs::write(tmp_pnpm.path().join("package.json"), "{}").unwrap();
+        let (plabel, pcmd) =
+            detect_install_recipe_for_adapter(AdapterKind::NodeEphemeral, tmp_pnpm.path()).unwrap();
+        assert_eq!(plabel, "pnpm/npm install (Node.js)");
+        assert!(pcmd.contains("pnpm install --frozen-lockfile"));
+
+        let tmp_yarn = tempfile::tempdir().unwrap();
+        fs::write(tmp_yarn.path().join("yarn.lock"), "# yarn\n").unwrap();
+        fs::write(tmp_yarn.path().join("package.json"), "{}").unwrap();
+        let (ylabel, ycmd) =
+            detect_install_recipe_for_adapter(AdapterKind::NodeEphemeral, tmp_yarn.path()).unwrap();
+        assert_eq!(ylabel, "yarn/npm install (Node.js)");
+        assert!(ycmd.contains("yarn install --frozen-lockfile"));
     }
 }

@@ -218,6 +218,9 @@ pub fn extract_local_brief(manifest: &RepoManifest, work_dir: &Path) -> RepoBrie
     } else if work_dir.join("requirements.txt").is_file() {
         source_files.push("requirements.txt".to_string());
         detected_stack.push("Python (requirements.txt)".to_string());
+        if work_dir.join("tests").is_dir() || work_dir.join("test").is_dir() {
+            suggested_commands.push("pytest".to_string());
+        }
     }
 
     // 3. Rust (`Cargo.toml`)
@@ -231,6 +234,14 @@ pub fn extract_local_brief(manifest: &RepoManifest, work_dir: &Path) -> RepoBrie
             }
         }
         suggested_commands.push("cargo test".to_string());
+    }
+
+    // 3b. Go (`go.mod`)
+    if work_dir.join("go.mod").is_file() {
+        source_files.push("go.mod".to_string());
+        detected_stack.push("Go (go.mod)".to_string());
+        suggested_commands.push("go test ./...".to_string());
+        suggested_commands.push("go build ./...".to_string());
     }
 
     // 4. Container (`Dockerfile` / `compose.yaml`)
@@ -464,5 +475,45 @@ strix = 'strix.cli:main'
 ";
         let scripts = parse_pyproject_scripts(raw);
         assert_eq!(scripts, vec!["strix".to_string()]);
+    }
+
+    #[test]
+    fn brief_detects_go_module_and_suggests_go_commands() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(
+            tmp.path().join("go.mod"),
+            "module github.com/junegunn/fzf\n\ngo 1.22\n",
+        )
+        .unwrap();
+        fs::write(
+            tmp.path().join("README.md"),
+            "# fzf\n\nA command-line fuzzy finder.\n",
+        )
+        .unwrap();
+        let manifest = RepoManifest::parse_and_validate(
+            r#"
+schema_version = "1.0"
+id = "junegunn/fzf"
+name = "fzf"
+category = "edge-case-matrix"
+subcategory = "native_guarded"
+episode = "2026-12-11"
+repo_url = "https://github.com/junegunn/fzf"
+commit_sha = "75bf7e10a37a1083bad048e520b61214652773a8"
+adapter = "native_guarded"
+os_matrix = ["linux", "macos", "windows"]
+"#,
+        )
+        .unwrap();
+        let brief = extract_local_brief(&manifest, tmp.path());
+        assert!(brief.detected_stack.iter().any(|s| s == "Go (go.mod)"));
+        assert!(brief
+            .suggested_commands
+            .iter()
+            .any(|c| c == "go test ./..."));
+        assert!(brief
+            .suggested_commands
+            .iter()
+            .any(|c| c == "go build ./..."));
     }
 }

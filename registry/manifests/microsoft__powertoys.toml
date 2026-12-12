@@ -1,0 +1,17 @@
+schema_version = "1.0"
+id = "microsoft/PowerToys"
+name = "PowerToys"
+category = "edge-case-matrix"
+subcategory = "native_guarded"
+episode = "2026-12-11"
+repo_url = "https://github.com/microsoft/PowerToys"
+commit_sha = "13ce65c1e76bf32f82c92095f1dbbade47567526"
+adapter = "native_guarded"
+os_matrix = ["windows"]
+required_env_keys = []
+declared_egress_domains = ["github.com"]
+budget_cap_usd = 0.00
+preflight_binaries = ["git", "dotnet"]
+provision_cmd = ['sh', '-c', 'git init -q && git fetch --depth 1 https://github.com/microsoft/PowerToys.git 13ce65c1e76bf32f82c92095f1dbbade47567526 && git checkout -q FETCH_HEAD']
+smoke_probe_cmd = ['sh', '-c', 'test "$(git rev-parse HEAD)" = "13ce65c1e76bf32f82c92095f1dbbade47567526" && test -n "$(ls -A)"']
+notes = "Windows-only utility suite; tests fail-closed UNSUPPORTED_OS gate on Linux and macOS"

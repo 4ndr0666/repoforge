@@ -218,6 +218,15 @@ pub fn build_system_install_plan(bin: &str, host: &HostEnvInfo) -> Option<(Strin
                         "cargo"
                     }
                 }
+                "go" => {
+                    if matches!(pm, "apt-get" | "nala") {
+                        "golang-go"
+                    } else if pm == "dnf" {
+                        "golang"
+                    } else {
+                        "go"
+                    }
+                }
                 _ => return None,
             };
 
@@ -267,6 +276,7 @@ pub fn build_system_install_plan(bin: &str, host: &HostEnvInfo) -> Option<(Strin
                 "node" => ("Install node via Homebrew".to_string(), "brew install node".to_string()),
                 "npm" => ("Install npm (via Node.js) with Homebrew".to_string(), "brew install node".to_string()),
                 "cargo" => ("Install rust/cargo via Homebrew".to_string(), "brew install rust".to_string()),
+                "go" => ("Install Go via Homebrew".to_string(), "brew install go".to_string()),
                 _ => return None,
             };
             Some((summary, cmd, false))
@@ -280,6 +290,7 @@ pub fn build_system_install_plan(bin: &str, host: &HostEnvInfo) -> Option<(Strin
                 "node" => ("OpenJS.NodeJS.LTS", "nodejs-lts", "nodejs-lts"),
                 "npm" => ("OpenJS.NodeJS.LTS", "nodejs-lts", "nodejs-lts"),
                 "cargo" => ("Rustlang.Rustup", "rustup.install", "rustup"),
+                "go" => ("GoLang.Go", "golang", "go"),
                 _ => return None,
             };
             let cmd = match pm {

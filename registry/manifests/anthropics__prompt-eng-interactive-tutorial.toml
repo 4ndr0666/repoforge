@@ -1,0 +1,15 @@
+schema_version = "1.0"
+id = "anthropics/prompt-eng-interactive-tutorial"
+name = "prompt-eng-interactive-tutorial"
+category = "edge-case-matrix"
+subcategory = "reference_only"
+episode = "2026-12-11"
+repo_url = "https://github.com/anthropics/prompt-eng-interactive-tutorial"
+commit_sha = "0d277542e927652da25b0014c9b346723af55881"
+adapter = "reference_only"
+os_matrix = ["linux", "macos", "windows"]
+required_env_keys = []
+declared_egress_domains = ["github.com"]
+budget_cap_usd = 0.00
+preflight_binaries = []
+notes = "Reference-only interactive prompt engineering corpus; zero code execution, $0.00 budget, File Manager inspection"

@@ -1,0 +1,17 @@
+schema_version = "1.0"
+id = "colinhacks/zod"
+name = "zod"
+category = "edge-case-matrix"
+subcategory = "node_ephemeral"
+episode = "2026-12-11"
+repo_url = "https://github.com/colinhacks/zod"
+commit_sha = "9758cb66f47e82328f80ca59974dad0707f9ed48"
+adapter = "node_ephemeral"
+os_matrix = ["linux", "macos", "windows"]
+required_env_keys = []
+declared_egress_domains = ["github.com", "registry.npmjs.org"]
+budget_cap_usd = 0.00
+preflight_binaries = ["git", "node", "npm"]
+provision_cmd = ['sh', '-c', 'git init -q && git fetch --depth 1 https://github.com/colinhacks/zod.git 9758cb66f47e82328f80ca59974dad0707f9ed48 && git checkout -q FETCH_HEAD']
+smoke_probe_cmd = ['sh', '-c', 'test "$(git rev-parse HEAD)" = "9758cb66f47e82328f80ca59974dad0707f9ed48" && test -f package.json']
+notes = "TypeScript pnpm-lock.yaml monorepo; tests pnpm/npm fallback recipe detection and vitest suite"

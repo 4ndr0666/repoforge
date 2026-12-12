@@ -725,7 +725,10 @@ pub async fn execute_manifest(
             }
         }
     }
-    if manifest.adapter == AdapterKind::Container && detect_container_runtime(host_os).is_none() {
+    if manifest.adapter == AdapterKind::Container
+        && detect_container_runtime(host_os).is_none()
+        && !missing_bins.iter().any(|b| b == "podman|docker")
+    {
         missing_bins.push("podman|docker".to_string());
     }
     if !missing_bins.is_empty() {
