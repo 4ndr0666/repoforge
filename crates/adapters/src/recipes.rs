@@ -415,8 +415,19 @@ fn detect_python_recipe(work_dir: &Path) -> Option<(RecipeKind, &'static str, St
     }
 }
 
+const MAX_PACKAGE_JSON_BYTES: usize = 256 * 1024;
+
 fn node_has_dependencies(work_dir: &Path) -> bool {
+    if work_dir.join("pnpm-workspace.yaml").is_file() {
+        return true;
+    }
     let pkg_path = work_dir.join("package.json");
+    let Ok(meta) = fs::metadata(&pkg_path) else {
+        return true;
+    };
+    if meta.len() > MAX_PACKAGE_JSON_BYTES as u64 {
+        return true;
+    }
     let Ok(raw) = fs::read_to_string(&pkg_path) else {
         return true;
     };
@@ -428,7 +439,15 @@ fn node_has_dependencies(work_dir: &Path) -> bool {
             .and_then(|v| v.as_object())
             .is_some_and(|obj| !obj.is_empty())
     };
-    has_non_empty("dependencies")
+    let has_workspaces = val.get("workspaces").is_some_and(|ws| {
+        ws.as_array().is_some_and(|arr| !arr.is_empty())
+            || ws
+                .get("packages")
+                .and_then(|p| p.as_array())
+                .is_some_and(|arr| !arr.is_empty())
+    });
+    has_workspaces
+        || has_non_empty("dependencies")
         || has_non_empty("devDependencies")
         || has_non_empty("optionalDependencies")
         || has_non_empty("peerDependencies")
@@ -1067,6 +1086,27 @@ impl LiveTrySession {
         let Some((_label, cmd)) =
             detect_install_recipe_for_adapter(self.info.adapter, &self.sandbox.paths.work_dir)
         else {
+            if self.sandbox.paths.work_dir.join("package.json").is_file()
+                && !node_has_dependencies(&self.sandbox.paths.work_dir)
+            {
+                let snap = self.proxy.snapshot();
+                self.info.deps_installed = true;
+                return Ok(ExecOutput {
+                    session_id: self.info.session_id.clone(),
+                    command: "npm install (skipped: zero dependencies)".to_string(),
+                    cwd_rel: String::new(),
+                    exit_code: 0,
+                    stdout: "package.json declares no external dependencies; skipping npm install.
+"
+                    .to_string(),
+                    stderr: String::new(),
+                    duration_ms: 0,
+                    timed_out: false,
+                    observed_egress_domains: snap.observed_domains.into_iter().collect(),
+                    egress_violations: snap.egress_violations,
+                    measured_token_spend_usd: snap.measured_spend_usd,
+                });
+            }
             return Err("No automated language recipe detected (no package.json, pyproject.toml, requirements.txt, Cargo.toml, go.mod, or Dockerfile found).".to_string());
         };
         if cmd.starts_with("uv ") {
@@ -1812,5 +1852,67 @@ provision_cmd = ["sh", "-c", "printf ready > ready.txt"]
             detect_install_recipe_for_adapter(AdapterKind::NodeEphemeral, tmp_yarn.path()).unwrap();
         assert_eq!(ylabel, "yarn/npm install (Node.js)");
         assert!(ycmd.contains("yarn install --frozen-lockfile"));
+    }
+
+    #[test]
+    fn monorepo_workspaces_require_node_install_even_with_empty_root_deps() {
+        // Array form: "workspaces": ["packages/*"]
+        let tmp_arr = tempfile::tempdir().unwrap();
+        let root_arr = tmp_arr.path();
+        let work_arr = root_arr.join("work");
+        fs::create_dir_all(&work_arr).unwrap();
+        fs::write(
+            work_arr.join("package.json"),
+            r#"{"name":"mono-arr","private":true,"workspaces":["packages/*"],"dependencies":{},"devDependencies":{}}"#,
+        )
+        .unwrap();
+        assert!(detect_install_recipe_for_adapter(AdapterKind::NodeEphemeral, &work_arr).is_some());
+        assert!(!check_deps_installed_for_adapter(
+            AdapterKind::NodeEphemeral,
+            &work_arr,
+            root_arr
+        ));
+
+        // Object form: "workspaces": { "packages": ["apps/*"] }
+        let tmp_obj = tempfile::tempdir().unwrap();
+        fs::write(
+            tmp_obj.path().join("package.json"),
+            r#"{"name":"mono-obj","private":true,"workspaces":{"packages":["apps/*"]}}"#,
+        )
+        .unwrap();
+        assert!(
+            detect_install_recipe_for_adapter(AdapterKind::NodeEphemeral, tmp_obj.path()).is_some()
+        );
+
+        // pnpm-workspace.yaml with empty root package.json
+        let tmp_pnpm = tempfile::tempdir().unwrap();
+        fs::write(
+            tmp_pnpm.path().join("pnpm-workspace.yaml"),
+            "packages:
+  - 'packages/*'
+",
+        )
+        .unwrap();
+        fs::write(
+            tmp_pnpm.path().join("package.json"),
+            r#"{"name":"mono-pnpm"}"#,
+        )
+        .unwrap();
+        assert!(
+            detect_install_recipe_for_adapter(AdapterKind::NodeEphemeral, tmp_pnpm.path())
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn oversized_package_json_fails_safe_to_requiring_install() {
+        let tmp = tempfile::tempdir().unwrap();
+        let padding = " ".repeat(MAX_PACKAGE_JSON_BYTES + 128);
+        fs::write(
+            tmp.path().join("package.json"),
+            format!(r#"{{"name":"oversized"{padding}}}"#),
+        )
+        .unwrap();
+        assert!(node_has_dependencies(tmp.path()));
     }
 }

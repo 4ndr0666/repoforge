@@ -1280,4 +1280,34 @@ mod tests {
             "# Cached\n"
         );
     }
+
+    #[tokio::test]
+    async fn zero_dependency_node_session_install_deps_returns_clean_noop() {
+        let tmp = tempdir().unwrap();
+        let mut m = base_manifest(
+            AdapterKind::NodeEphemeral,
+            vec![HostOs::Linux, HostOs::Macos, HostOs::Windows],
+        );
+        m.provision_cmd = Some(vec![
+            "sh".into(),
+            "-c".into(),
+            "echo '{\"name\":\"4ndr0mpv\",\"scripts\":{\"verify:all\":\"echo ok\"}}' > package.json"
+                .into(),
+        ]);
+
+        let mut session = LiveTrySession::start(&m, tmp.path(), HostOs::current())
+            .await
+            .expect("start zero-dep try session");
+        assert_eq!(session.info.detected_recipe, None);
+        assert!(session.info.deps_installed);
+
+        let out = session
+            .install_deps()
+            .await
+            .expect("zero-dep install_deps should succeed as clean no-op");
+        assert_eq!(out.exit_code, 0);
+        assert!(out.stdout.contains("skipping npm install"));
+
+        let _ = session.destroy();
+    }
 }
