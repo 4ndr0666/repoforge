@@ -1193,7 +1193,7 @@ mod tests {
         m.provision_cmd = Some(vec![
             "sh".into(),
             "-c".into(),
-            "mkdir -p sub && echo ready > sub/hello.txt && echo '{}' > package.json".into(),
+            "mkdir -p sub && echo ready > sub/hello.txt && echo '{\"dependencies\":{\"vite\":\"^5.0.0\"}}' > package.json".into(),
         ]);
 
         let mut session = LiveTrySession::start(&m, tmp.path(), HostOs::current())

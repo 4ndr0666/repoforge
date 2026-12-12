@@ -182,7 +182,16 @@ pub fn extract_local_brief(manifest: &RepoManifest, work_dir: &Path) -> RepoBrie
                     }
                 }
                 if let Some(scripts) = v.get("scripts").and_then(|x| x.as_object()) {
-                    for key in ["test", "build", "start", "dev", "lint"] {
+                    for key in [
+                        "verify:all",
+                        "test",
+                        "check",
+                        "smoke",
+                        "build",
+                        "start",
+                        "dev",
+                        "lint",
+                    ] {
                         if scripts.contains_key(key) {
                             suggested_commands.push(format!("npm run {}", key));
                         }
@@ -464,6 +473,26 @@ mod tests {
             .suggested_commands
             .iter()
             .any(|c| c == "pixelshot --help"));
+    }
+
+    #[test]
+    fn extract_local_brief_introspects_verification_scripts() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(
+            tmp.path().join("package.json"),
+            r#"{"name":"4ndr0mpv","description":"Standalone MPV suite","scripts":{"build":"node tools/build.mjs","check":"node tools/check.mjs","smoke":"node tools/smoke.mjs","verify:all":"npm run build && npm run check && npm run smoke"}}"#,
+        )
+        .unwrap();
+        let brief = extract_local_brief(&sample_manifest(None), tmp.path());
+        assert_eq!(
+            brief.suggested_commands,
+            vec![
+                "npm run verify:all".to_string(),
+                "npm run check".to_string(),
+                "npm run smoke".to_string(),
+                "npm run build".to_string(),
+            ]
+        );
     }
 
     #[test]

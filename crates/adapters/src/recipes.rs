@@ -415,7 +415,29 @@ fn detect_python_recipe(work_dir: &Path) -> Option<(RecipeKind, &'static str, St
     }
 }
 
+fn node_has_dependencies(work_dir: &Path) -> bool {
+    let pkg_path = work_dir.join("package.json");
+    let Ok(raw) = fs::read_to_string(&pkg_path) else {
+        return true;
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return true;
+    };
+    let has_non_empty = |key: &str| {
+        val.get(key)
+            .and_then(|v| v.as_object())
+            .is_some_and(|obj| !obj.is_empty())
+    };
+    has_non_empty("dependencies")
+        || has_non_empty("devDependencies")
+        || has_non_empty("optionalDependencies")
+        || has_non_empty("peerDependencies")
+}
+
 fn detect_node_recipe(work_dir: &Path) -> Option<(RecipeKind, &'static str, String)> {
+    if work_dir.join("package.json").is_file() && !node_has_dependencies(work_dir) {
+        return None;
+    }
     if work_dir.join("pnpm-lock.yaml").is_file() {
         Some((
             RecipeKind::Node,
@@ -1491,9 +1513,27 @@ mod tests {
         // Reference-only repo (no recipe) -> true
         assert!(check_deps_installed(&work, &root));
 
-        // Node repo without node_modules -> false; with node_modules -> true
-        fs::write(work.join("package.json"), r#"{"name":"demo"}"#).unwrap();
+        // Zero-dependency Node repo (empty/absent dependencies & devDependencies) -> true without node_modules
+        fs::write(work.join("package.json"), r#"{"name":"4ndr0mpv"}"#).unwrap();
+        assert!(check_deps_installed(&work, &root));
+        assert!(detect_install_recipe_for_adapter(AdapterKind::NodeEphemeral, &work).is_none());
+
+        fs::write(
+            work.join("package.json"),
+            r#"{"name":"4ndr0mpv","dependencies":{},"devDependencies":{}}"#,
+        )
+        .unwrap();
+        assert!(check_deps_installed(&work, &root));
+        assert!(detect_install_recipe_for_adapter(AdapterKind::NodeEphemeral, &work).is_none());
+
+        // Node repo with dependencies and without node_modules -> false; with node_modules -> true
+        fs::write(
+            work.join("package.json"),
+            r#"{"name":"demo","dependencies":{"vite":"^5.0.0"}}"#,
+        )
+        .unwrap();
         assert!(!check_deps_installed(&work, &root));
+        assert!(detect_install_recipe_for_adapter(AdapterKind::NodeEphemeral, &work).is_some());
         fs::create_dir_all(work.join("node_modules")).unwrap();
         assert!(check_deps_installed(&work, &root));
     }
@@ -1751,7 +1791,11 @@ provision_cmd = ["sh", "-c", "printf ready > ready.txt"]
             "lockfileVersion: 9\n",
         )
         .unwrap();
-        fs::write(tmp_pnpm.path().join("package.json"), "{}").unwrap();
+        fs::write(
+            tmp_pnpm.path().join("package.json"),
+            r#"{"dependencies":{"zod":"^3.0.0"}}"#,
+        )
+        .unwrap();
         let (plabel, pcmd) =
             detect_install_recipe_for_adapter(AdapterKind::NodeEphemeral, tmp_pnpm.path()).unwrap();
         assert_eq!(plabel, "pnpm/npm install (Node.js)");
@@ -1759,7 +1803,11 @@ provision_cmd = ["sh", "-c", "printf ready > ready.txt"]
 
         let tmp_yarn = tempfile::tempdir().unwrap();
         fs::write(tmp_yarn.path().join("yarn.lock"), "# yarn\n").unwrap();
-        fs::write(tmp_yarn.path().join("package.json"), "{}").unwrap();
+        fs::write(
+            tmp_yarn.path().join("package.json"),
+            r#"{"devDependencies":{"vitest":"^1.0.0"}}"#,
+        )
+        .unwrap();
         let (ylabel, ycmd) =
             detect_install_recipe_for_adapter(AdapterKind::NodeEphemeral, tmp_yarn.path()).unwrap();
         assert_eq!(ylabel, "yarn/npm install (Node.js)");
