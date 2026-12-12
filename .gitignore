@@ -7,3 +7,4 @@
 .DS_Store
 __pycache__/
 *.pyc
+repoforge-v0.9.24-round-50.patch
