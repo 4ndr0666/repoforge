@@ -1496,7 +1496,9 @@ mod tests {
         std::fs::create_dir_all(&dest).unwrap();
         assert!(try_provision_from_git_cache(url, &sha, &state_dir, &dest));
         assert_eq!(
-            std::fs::read_to_string(dest.join("README.md")).unwrap(),
+            std::fs::read_to_string(dest.join("README.md"))
+                .unwrap()
+                .replace("\r\n", "\n"),
             "# Cached\n"
         );
     }

@@ -1,0 +1,10 @@
+* text=auto eol=lf
+registry/manifests/*.toml text eol=lf
+registry/manifests/*.toml.sig text eol=lf
+registry/signing-key.pub text eol=lf
+LICENSE text eol=lf
+*.rs text eol=lf
+*.toml text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.md text eol=lf
