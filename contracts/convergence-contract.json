@@ -1,7 +1,7 @@
 {
   "version": "1.0",
   "project": "repoforge",
-  "acceptance_policy": "4ndr0neering v8.3.0 immutable convergence contract (WO-0 through WO-6); mandatory gates cannot be weakened or waived.",
+  "acceptance_policy": "4ndr0neering-suckless v11.1.0 immutable convergence contract (WO-0 through WO-6); mandatory gates cannot be weakened or waived.",
   "criteria": [
     {
       "id": "wo0_workspace_check",
@@ -75,7 +75,7 @@
     },
     {
       "id": "wo6_dogfood_corpus_manifests",
-      "description": "All 13 July 10 episode manifests parse, verify signatures, and execute deterministic verification battery without defects.",
+      "description": "All 23 curated signed manifests parse, verify signatures, and execute deterministic verification battery without defects.",
       "mandatory": true,
       "gate": "integration",
       "owner": "engineer",

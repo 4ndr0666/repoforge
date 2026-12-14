@@ -187,7 +187,7 @@ fn has_desktop_display() -> bool {
 }
 
 fn is_auto_bootstrap_bin(bin: &str) -> bool {
-    matches!(bin, "uv" | "zig" | "yt-dlp" | "whisper")
+    matches!(bin, "uv" | "zig" | "go" | "yt-dlp" | "whisper")
 }
 
 /// Build a deterministic cross-platform install command for a system binary,
@@ -869,5 +869,12 @@ preflight_binaries = ["git"]
         };
         let (_, wcmd, _) = build_system_install_plan("npm", &win).expect("windows npm plan");
         assert!(wcmd.contains("OpenJS.NodeJS.LTS"));
+    }
+
+    #[test]
+    fn is_auto_bootstrap_bin_includes_go() {
+        assert!(is_auto_bootstrap_bin("go"));
+        assert!(is_auto_bootstrap_bin("zig"));
+        assert!(is_auto_bootstrap_bin("uv"));
     }
 }

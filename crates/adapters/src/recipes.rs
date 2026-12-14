@@ -168,6 +168,11 @@ pub fn build_language_env(
         paths.xdg_cache.join("gomod").display().to_string(),
     );
     env.insert(
+        "GOCACHE".to_string(),
+        paths.xdg_cache.join("go-build").display().to_string(),
+    );
+    env.insert("GOTOOLCHAIN".to_string(), "local".to_string());
+    env.insert(
         "CLAUDE_CONFIG_DIR".to_string(),
         paths.xdg_config.join("claude").display().to_string(),
     );
@@ -461,13 +466,13 @@ fn detect_node_recipe(work_dir: &Path) -> Option<(RecipeKind, &'static str, Stri
         Some((
             RecipeKind::Node,
             "pnpm/npm install (Node.js)",
-            "if command -v pnpm >/dev/null 2>&1; then pnpm install --frozen-lockfile; else npm install --no-audit --no-fund; fi".to_string(),
+            "if command -v pnpm >/dev/null 2>&1; then pnpm install --frozen-lockfile; elif command -v npx >/dev/null 2>&1; then npx --yes pnpm@9 install --frozen-lockfile; else npm install --no-audit --no-fund; fi".to_string(),
         ))
     } else if work_dir.join("yarn.lock").is_file() {
         Some((
             RecipeKind::Node,
             "yarn/npm install (Node.js)",
-            "if command -v yarn >/dev/null 2>&1; then yarn install --frozen-lockfile; else npm install --no-audit --no-fund; fi".to_string(),
+            "if command -v yarn >/dev/null 2>&1; then yarn install --frozen-lockfile; elif command -v npx >/dev/null 2>&1; then npx --yes yarn@1 install --frozen-lockfile; else npm install --no-audit --no-fund; fi".to_string(),
         ))
     } else if work_dir.join("package-lock.json").is_file() {
         Some((
@@ -1852,6 +1857,28 @@ provision_cmd = ["sh", "-c", "printf ready > ready.txt"]
             detect_install_recipe_for_adapter(AdapterKind::NodeEphemeral, tmp_yarn.path()).unwrap();
         assert_eq!(ylabel, "yarn/npm install (Node.js)");
         assert!(ycmd.contains("yarn install --frozen-lockfile"));
+        assert!(pcmd.contains("npx --yes pnpm@9 install --frozen-lockfile"));
+        assert!(ycmd.contains("npx --yes yarn@1 install --frozen-lockfile"));
+    }
+
+    #[test]
+    fn build_language_env_isolates_gocache_and_pins_gotoolchain_local() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = SandboxPaths {
+            root: tmp.path().to_path_buf(),
+            home: tmp.path().join("home"),
+            work_dir: tmp.path().join("work"),
+            xdg_config: tmp.path().join("xdg_config"),
+            xdg_data: tmp.path().join("xdg_data"),
+            xdg_cache: tmp.path().join("xdg_cache"),
+            tmp_dir: tmp.path().join("tmp"),
+        };
+        let env = build_language_env(AdapterKind::NativeGuarded, &paths, "http://127.0.0.1:9999");
+        assert_eq!(env.get("GOTOOLCHAIN").map(String::as_str), Some("local"));
+        assert_eq!(
+            env.get("GOCACHE").map(String::as_str),
+            Some(paths.xdg_cache.join("go-build").to_string_lossy().as_ref())
+        );
     }
 
     #[test]

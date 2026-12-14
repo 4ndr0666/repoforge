@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 pub const SCORECARD_SCHEMA_VERSION: &str = "1.1";
 pub const AI_DISCLOSURE_FOOTER: &str =
-    "AI-assisted verification under 4NDR0MEDA v1.5 / 4ndr0neering v8.3.0 (PROTOCOL.md §4).";
+    "AI-assisted verification under 4NDR0MEDA v1.7 / 4ndr0neering-suckless v11.1.0 (PROTOCOL.md §4).";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ScoreBreakdown {

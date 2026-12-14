@@ -355,6 +355,7 @@ pub async fn ensure_uv_available(
 }
 
 pub const MANAGED_ZIG_VERSION: &str = "0.16.0";
+pub const MANAGED_GO_VERSION: &str = "1.24.2";
 
 fn exe_name(bin: &str) -> String {
     if cfg!(windows) && !bin.ends_with(".exe") {
@@ -367,6 +368,16 @@ fn exe_name(bin: &str) -> String {
 /// Managed directory inside RepoForge's `state_dir` for auto-bootstrapped Zig (`0.16.0`).
 pub fn managed_zig_dir(state_dir: &Path) -> PathBuf {
     state_dir.join("tools").join("zig")
+}
+
+/// Managed directory inside RepoForge's `state_dir` for auto-bootstrapped Go.
+pub fn managed_go_dir(state_dir: &Path) -> PathBuf {
+    state_dir.join("tools").join("go")
+}
+
+/// Managed Go `bin` directory inside RepoForge's `state_dir`.
+pub fn managed_go_bin_dir(state_dir: &Path) -> PathBuf {
+    managed_go_dir(state_dir).join("bin")
 }
 
 /// Managed isolated venv bin directory inside RepoForge's `state_dir` for Python CLI tools (`yt-dlp`, `whisper`).
@@ -391,6 +402,7 @@ pub fn find_managed_or_user_bin_dir(bin: &str, state_dir: &Path) -> Option<PathB
             .join("bin"),
         managed_py_tools_bin_dir(state_dir),
         managed_zig_dir(state_dir),
+        managed_go_bin_dir(state_dir),
         managed_uv_standalone_dir(state_dir),
     ];
     if let Ok(home) = std::env::var("HOME") {
@@ -458,13 +470,15 @@ pub async fn ensure_zig_available(
             if !binary_exists_on_path("curl") || !binary_exists_on_path("tar") {
                 return Err("curl and tar are required to auto-bootstrap Zig 0.16.0".to_string());
             }
-            let cmd = format!(
-                "curl -fsSL '{}' | tar -xJ --strip-components=1 -C '{}'",
-                url,
-                zig_dir.display()
-            );
+            let zig_dir_str = zig_dir.display().to_string();
             let out = tokio::process::Command::new("sh")
-                .args(["-c", &cmd])
+                .args([
+                    "-c",
+                    "curl -fsSL --proto '=https' --tlsv1.2 -- \"$1\" | tar -xJ --strip-components=1 -C \"$2\"",
+                    "--",
+                    &url,
+                    &zig_dir_str,
+                ])
                 .output()
                 .await
                 .map_err(|e| format!("zig bootstrap spawn error: {e}"))?;
@@ -511,6 +525,131 @@ pub async fn ensure_zig_available(
                 String::from_utf8_lossy(&out.stderr).trim()
             ))
         }
+    }
+}
+
+/// Compute the official go.dev download URL for the host OS/architecture.
+pub fn go_download_url(host_os: HostOs, arch: &str) -> Result<String, String> {
+    let go_arch = match arch {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        other => {
+            return Err(format!(
+                "unsupported CPU architecture for Go auto-bootstrap: {other}"
+            ))
+        }
+    };
+    let (go_os, ext) = match host_os {
+        HostOs::Linux => ("linux", "tar.gz"),
+        HostOs::Macos => ("darwin", "tar.gz"),
+        HostOs::Windows => ("windows", "zip"),
+    };
+    Ok(format!(
+        "https://go.dev/dl/go{MANAGED_GO_VERSION}.{go_os}-{go_arch}.{ext}"
+    ))
+}
+
+/// Cross-platform `go` auto-bootstrap guardrail into `<state_dir>/tools/go/bin`
+/// with zero host pollution.
+pub async fn ensure_go_available(
+    state_dir: &Path,
+    host_os: HostOs,
+) -> Result<Option<PathBuf>, String> {
+    if binary_exists_on_path("go") {
+        return Ok(None);
+    }
+    if let Some(dir) = find_managed_or_user_bin_dir("go", state_dir) {
+        return Ok(Some(dir));
+    }
+
+    let abs_state = resolve_absolute_dir(state_dir);
+    let go_dir = managed_go_dir(&abs_state);
+    let go_bin_dir = managed_go_bin_dir(&abs_state);
+    std::fs::create_dir_all(&go_dir)
+        .map_err(|e| format!("failed to create managed go dir: {e}"))?;
+
+    let url = go_download_url(host_os, std::env::consts::ARCH)?;
+    let go_bin = go_bin_dir.join(exe_name("go"));
+
+    match host_os {
+        HostOs::Linux | HostOs::Macos => {
+            if !binary_exists_on_path("curl") || !binary_exists_on_path("tar") {
+                return Err(format!(
+                    "curl and tar are required to auto-bootstrap Go {MANAGED_GO_VERSION}"
+                ));
+            }
+            let go_dir_str = go_dir.display().to_string();
+            let out = tokio::process::Command::new("sh")
+                .args([
+                    "-c",
+                    "curl -fsSL --proto '=https' --tlsv1.2 -- \"$1\" | tar -xz --strip-components=1 -C \"$2\"",
+                    "--",
+                    &url,
+                    &go_dir_str,
+                ])
+                .output()
+                .await
+                .map_err(|e| format!("go bootstrap spawn error: {e}"))?;
+            if out.status.success() && go_bin.is_file() {
+                return Ok(Some(resolve_absolute_dir(&go_bin_dir)));
+            }
+            let _ = std::fs::remove_dir_all(&go_dir);
+            Err(format!(
+                "go {MANAGED_GO_VERSION} download/extract exited {:?}: {}",
+                out.status.code(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))
+        }
+        HostOs::Windows => {
+            if !binary_exists_on_path("powershell") {
+                return Err(format!(
+                    "powershell is required to auto-bootstrap Go {MANAGED_GO_VERSION} on Windows"
+                ));
+            }
+            let ps_script = format!(
+                "$zip = Join-Path '{}' 'go.zip'; Invoke-WebRequest -UseBasicParsing -Uri '{}' -OutFile $zip; Expand-Archive -Path $zip -DestinationPath '{}' -Force; Remove-Item $zip -Force; $sub = Join-Path '{}' 'go'; if (Test-Path $sub) {{ Copy-Item (Join-Path $sub '*') '{}' -Recurse -Force; Remove-Item $sub -Recurse -Force }}",
+                go_dir.display(),
+                url,
+                go_dir.display(),
+                go_dir.display(),
+                go_dir.display()
+            );
+            let out = tokio::process::Command::new("powershell")
+                .args([
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-Command",
+                    &ps_script,
+                ])
+                .output()
+                .await
+                .map_err(|e| format!("go bootstrap powershell spawn error: {e}"))?;
+            if out.status.success() && go_bin.is_file() {
+                return Ok(Some(resolve_absolute_dir(&go_bin_dir)));
+            }
+            let _ = std::fs::remove_dir_all(&go_dir);
+            Err(format!(
+                "go {MANAGED_GO_VERSION} Windows bootstrap exited {:?}: {}",
+                out.status.code(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))
+        }
+    }
+}
+
+/// Extra `uv pip install` flags for heavy ML CLI packages so Linux sandboxes install
+/// compact CPU-only PyTorch wheels instead of multi-gigabyte CUDA runtimes.
+pub fn uv_pip_install_extra_args(pip_pkg: &str, host_os: HostOs) -> &'static [&'static str] {
+    if pip_pkg == "openai-whisper" && host_os == HostOs::Linux {
+        &[
+            "--extra-index-url",
+            "https://download.pytorch.org/whl/cpu",
+            "--index-strategy",
+            "unsafe-best-match",
+        ]
+    } else {
+        &[]
     }
 }
 
@@ -563,13 +702,22 @@ pub async fn ensure_python_cli_tool(
                 return Err(format!("uv venv failed: {}", format_cmd_output(&o)));
             }
         }
+        let cache_dir = abs_state.join("tools").join("py-tools-cache");
+        let _ = std::fs::create_dir_all(&cache_dir);
+        let extra_args = uv_pip_install_extra_args(pip_pkg, HostOs::current());
         let po = tokio::process::Command::new(&uv)
-            .args(["pip", "install", "--python"])
+            .env("UV_CACHE_DIR", &cache_dir)
+            .args(["pip", "install", "--no-cache", "--python"])
             .arg(&venv_py)
+            .args(extra_args)
             .arg(pip_pkg)
             .output()
             .await
-            .map_err(|e| format!("uv pip install {pip_pkg} spawn error: {e}"))?;
+            .map_err(|e| {
+                let _ = std::fs::remove_dir_all(&cache_dir);
+                format!("uv pip install {pip_pkg} spawn error: {e}")
+            })?;
+        let _ = std::fs::remove_dir_all(&cache_dir);
         if po.status.success() && venv_bin.join(exe_name(bin)).is_file() {
             return Ok(Some(resolve_absolute_dir(&venv_bin)));
         }
@@ -634,6 +782,7 @@ pub async fn ensure_preflight_binary(
     match bin {
         "uv" => ensure_uv_available(state_dir, host_os).await,
         "zig" => ensure_zig_available(state_dir, host_os).await,
+        "go" => ensure_go_available(state_dir, host_os).await,
         "yt-dlp" => ensure_python_cli_tool("yt-dlp", "yt-dlp", state_dir).await,
         "whisper" => ensure_python_cli_tool("whisper", "openai-whisper", state_dir).await,
         _ => Err("not found on PATH or user-local tool dirs".to_string()),
@@ -1181,6 +1330,44 @@ mod tests {
             .expect("should discover managed zig binary");
         assert!(found.is_absolute());
         assert!(found.join(exe_name("zig")).is_file());
+    }
+
+    #[test]
+    fn go_guardrail_url_and_managed_discovery_are_cross_platform() {
+        let linux_url = go_download_url(HostOs::Linux, "x86_64").unwrap();
+        assert_eq!(
+            linux_url,
+            format!("https://go.dev/dl/go{MANAGED_GO_VERSION}.linux-amd64.tar.gz")
+        );
+        let mac_url = go_download_url(HostOs::Macos, "aarch64").unwrap();
+        assert_eq!(
+            mac_url,
+            format!("https://go.dev/dl/go{MANAGED_GO_VERSION}.darwin-arm64.tar.gz")
+        );
+        let win_url = go_download_url(HostOs::Windows, "x86_64").unwrap();
+        assert_eq!(
+            win_url,
+            format!("https://go.dev/dl/go{MANAGED_GO_VERSION}.windows-amd64.zip")
+        );
+
+        let tmp = tempdir().unwrap();
+        let gdir = managed_go_bin_dir(tmp.path());
+        std::fs::create_dir_all(&gdir).unwrap();
+        std::fs::write(gdir.join(exe_name("go")), "#!/bin/sh\necho go1.24\n").unwrap();
+        let found = find_managed_or_user_bin_dir("go", tmp.path())
+            .expect("should discover managed go binary");
+        assert!(found.is_absolute());
+        assert!(found.join(exe_name("go")).is_file());
+    }
+
+    #[test]
+    fn python_cli_tool_uses_cpu_torch_index_for_whisper_on_linux() {
+        let linux_args = uv_pip_install_extra_args("openai-whisper", HostOs::Linux);
+        assert!(linux_args.contains(&"--extra-index-url"));
+        assert!(linux_args.contains(&"https://download.pytorch.org/whl/cpu"));
+        assert!(linux_args.contains(&"--index-strategy"));
+        assert!(uv_pip_install_extra_args("yt-dlp", HostOs::Linux).is_empty());
+        assert!(uv_pip_install_extra_args("openai-whisper", HostOs::Macos).is_empty());
     }
 
     #[tokio::test]
