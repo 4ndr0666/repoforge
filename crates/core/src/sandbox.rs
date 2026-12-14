@@ -169,6 +169,14 @@ impl SandboxRun {
         if let Ok(path_val) = std::env::var("PATH") {
             cmd.env("PATH", path_val);
         }
+        #[cfg(windows)]
+        {
+            for key in ["SystemRoot", "SYSTEMDRIVE", "COMSPEC", "PATHEXT", "WINDIR"] {
+                if let Ok(val) = std::env::var(key) {
+                    cmd.env(key, val);
+                }
+            }
+        }
         for (k, v) in extra_env {
             cmd.env(k, v);
         }
@@ -441,10 +449,24 @@ fn persist_journal(path: &Path, journal: &RunJournal) -> Result<(), SandboxError
 }
 
 #[cfg(unix)]
+fn resolve_unix_kill_bin() -> &'static str {
+    ["/bin/kill", "/usr/bin/kill"]
+        .into_iter()
+        .find(|p| Path::new(p).is_file())
+        .unwrap_or("kill")
+}
+
+#[cfg(unix)]
 fn terminate_pid(pid: u32) -> bool {
+    let kill_bin = resolve_unix_kill_bin();
     let pgid = format!("-{pid}");
-    let killed_group = Command::new("/usr/bin/kill")
-        .args(["-s", "KILL", "--", &pgid])
+    let group_args: Vec<&str> = if cfg!(target_os = "macos") {
+        vec!["-s", "KILL", &pgid]
+    } else {
+        vec!["-s", "KILL", "--", &pgid]
+    };
+    let killed_group = Command::new(kill_bin)
+        .args(&group_args)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
@@ -453,7 +475,7 @@ fn terminate_pid(pid: u32) -> bool {
     if killed_group {
         return true;
     }
-    Command::new("/usr/bin/kill")
+    Command::new(kill_bin)
         .args(["-s", "KILL", &pid.to_string()])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -479,6 +501,17 @@ mod tests {
     use std::time::Instant;
     use tempfile::tempdir;
 
+    fn test_sleep_cmd() -> (&'static str, Vec<String>) {
+        if cfg!(windows) {
+            (
+                "ping",
+                vec!["-n".to_string(), "30".to_string(), "127.0.0.1".to_string()],
+            )
+        } else {
+            ("sleep", vec!["30".to_string()])
+        }
+    }
+
     #[test]
     fn sandbox_env_clear_and_sigkill_crash_recovery_idempotency() {
         let started = Instant::now();
@@ -488,8 +521,9 @@ mod tests {
         // Simulate Run #1 starting a long-running child process and crashing mid-flight without Drop/teardown.
         let mut run1 = SandboxRun::create(state_dir, "test/crash-fixture").expect("run1 create");
         let run1_root = run1.paths.root.clone();
+        let (sleep_prog, sleep_args) = test_sleep_cmd();
         let mut child1 = run1
-            .spawn_tracked("sleep", &["30".to_string()], &BTreeMap::new())
+            .spawn_tracked(sleep_prog, &sleep_args, &BTreeMap::new())
             .expect("spawn sleep");
 
         // Forget run1 to simulate abrupt SIGKILL of the parent repoforge process.
@@ -520,20 +554,38 @@ mod tests {
         std::env::set_var("REPOFORGE_HOST_SECRET_CANARY", "DO_NOT_LEAK");
         let mut run2 = SandboxRun::create(state_dir, "test/crash-fixture").expect("run2 create");
         let run2_home = run2.paths.home.clone();
-        let out = run2
-            .run_command(
+        let (sh_prog, sh_args) = if cfg!(windows) {
+            (
+                "cmd",
+                vec![
+                    "/C".to_string(),
+                    "echo HOME=%HOME%^|SECRET=%REPOFORGE_HOST_SECRET_CANARY%".to_string(),
+                ],
+            )
+        } else {
+            (
                 "sh",
-                &[
+                vec![
                     "-c".to_string(),
                     "printf 'HOME=%s|SECRET=%s' \"$HOME\" \"${REPOFORGE_HOST_SECRET_CANARY:-}\""
                         .to_string(),
                 ],
-                &BTreeMap::new(),
             )
+        };
+        let out = run2
+            .run_command(sh_prog, &sh_args, &BTreeMap::new())
             .expect("run2 command");
         assert!(out.status.success());
         let stdout = String::from_utf8_lossy(&out.stdout);
-        assert_eq!(stdout, format!("HOME={}|SECRET=", run2_home.display()));
+        if cfg!(windows) {
+            assert!(
+                stdout.contains(&format!("HOME={}|", run2_home.display()))
+                    && !stdout.contains("DO_NOT_LEAK"),
+                "unexpected windows env stdout: {stdout}"
+            );
+        } else {
+            assert_eq!(stdout, format!("HOME={}|SECRET=", run2_home.display()));
+        }
 
         let clean = run2.teardown().expect("run2 teardown");
         assert!(clean, "teardown must leave zero residual dirs or journals");
@@ -570,10 +622,11 @@ mod tests {
         let started = Instant::now();
         let state_tmp = tempdir().expect("temp state dir");
         let mut run = SandboxRun::create(state_tmp.path(), "test/timeout-fixture").expect("create");
+        let (sleep_prog, sleep_args) = test_sleep_cmd();
         let err = run
             .run_command_async_timeout(
-                "sleep",
-                &["30".to_string()],
+                sleep_prog,
+                &sleep_args,
                 &BTreeMap::new(),
                 std::time::Duration::from_secs(1),
             )
@@ -599,8 +652,9 @@ mod tests {
             SandboxRun::create(state_tmp.path(), "test/terminal-pid-fixture").expect("create");
 
         // Simulate a detached desktop terminal / dev server writing its own PID into terminal_pids.txt.
-        let mut cmd = Command::new("sleep");
-        cmd.arg("30");
+        let (sleep_prog, sleep_args) = test_sleep_cmd();
+        let mut cmd = Command::new(sleep_prog);
+        cmd.args(&sleep_args);
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -637,13 +691,27 @@ mod tests {
         let env = BTreeMap::new();
         let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(bool, String)>::new()));
         let cap_clone = std::sync::Arc::clone(&captured);
-        let out = sb
-            .run_command_streaming_timeout(
+        let (stream_prog, stream_args) = if cfg!(windows) {
+            (
+                "cmd",
+                vec![
+                    "/C".to_string(),
+                    "echo alpha& echo beta& echo errline 1>&2".to_string(),
+                ],
+            )
+        } else {
+            (
                 "sh",
-                &[
+                vec![
                     "-c".to_string(),
                     "printf 'alpha\nbeta\n'; printf 'errline\n' >&2".to_string(),
                 ],
+            )
+        };
+        let out = sb
+            .run_command_streaming_timeout(
+                stream_prog,
+                &stream_args,
                 &env,
                 std::time::Duration::from_secs(10),
                 move |is_err, line| {

@@ -1986,9 +1986,13 @@ repo_url = "https://github.com/demo/shutdown-test"
 commit_sha = "dddddddddddddddddddddddddddddddddddddddd"
 adapter = "agent_skill"
 os_matrix = ["linux", "macos", "windows"]
-provision_cmd = ["sh", "-c", "printf ready > ready.txt"]
 "#;
-        let manifest = RepoManifest::parse_and_validate(raw_toml).unwrap();
+        let mut manifest = RepoManifest::parse_and_validate(raw_toml).unwrap();
+        manifest.provision_cmd = Some(if cfg!(windows) {
+            vec!["cmd".into(), "/C".into(), "echo ready > ready.txt".into()]
+        } else {
+            vec!["sh".into(), "-c".into(), "printf ready > ready.txt".into()]
+        });
         let state = UiState::load(vec![], state_dir.clone());
         let session = LiveTrySession::start(&manifest, &state_dir, HostOs::current())
             .await
@@ -2007,7 +2011,7 @@ provision_cmd = ["sh", "-c", "printf ready > ready.txt"]
         });
         let body = serde_json::json!({
             "session_id": sid,
-            "command": "printf 'stream-ok\n'",
+            "command": "echo stream-ok",
             "cwd": ""
         })
         .to_string();

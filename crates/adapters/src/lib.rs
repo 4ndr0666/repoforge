@@ -1187,12 +1187,20 @@ mod tests {
             AdapterKind::AgentSkill,
             vec![HostOs::Linux, HostOs::Macos, HostOs::Windows],
         );
-        m.provision_cmd = Some(vec!["sh".into(), "-c".into(), "exit 0".into()]);
-        m.smoke_probe_cmd = Some(vec![
-            "sh".into(),
-            "-c".into(),
-            "echo broken >&2; exit 1".into(),
-        ]);
+        m.provision_cmd = Some(if cfg!(windows) {
+            vec!["cmd".into(), "/C".into(), "exit 0".into()]
+        } else {
+            vec!["sh".into(), "-c".into(), "exit 0".into()]
+        });
+        m.smoke_probe_cmd = Some(if cfg!(windows) {
+            vec![
+                "cmd".into(),
+                "/C".into(),
+                "echo broken 1>&2 & exit 1".into(),
+            ]
+        } else {
+            vec!["sh".into(), "-c".into(), "echo broken >&2; exit 1".into()]
+        });
 
         let card = execute_manifest(&m, b"fixture", tmp.path(), HostOs::current()).await;
         assert_eq!(card.verdict, Verdict::FailSmokeProbe);
@@ -1241,10 +1249,17 @@ mod tests {
 
     #[test]
     fn format_cmd_output_falls_back_to_stdout_and_preserves_tail() {
-        let status = std::process::Command::new("sh")
-            .args(["-c", "exit 1"])
-            .status()
-            .expect("sh exit 1");
+        let status = if cfg!(windows) {
+            std::process::Command::new("cmd")
+                .args(["/C", "exit 1"])
+                .status()
+                .expect("cmd exit 1")
+        } else {
+            std::process::Command::new("sh")
+                .args(["-c", "exit 1"])
+                .status()
+                .expect("sh exit 1")
+        };
         let long_stdout = format!("{}ROOT_CAUSE_TAIL", "x".repeat(300));
         let out = std::process::Output {
             status,
@@ -1296,8 +1311,13 @@ mod tests {
             vec![HostOs::Linux, HostOs::Macos, HostOs::Windows],
         );
         m.preflight_binaries = vec!["uv".to_string()];
-        m.provision_cmd = Some(vec!["sh".into(), "-c".into(), "command -v uv".into()]);
-        m.smoke_probe_cmd = Some(vec!["sh".into(), "-c".into(), "command -v uv".into()]);
+        let check_uv = if cfg!(windows) {
+            vec!["cmd".into(), "/C".into(), "where uv".into()]
+        } else {
+            vec!["sh".into(), "-c".into(), "command -v uv".into()]
+        };
+        m.provision_cmd = Some(check_uv.clone());
+        m.smoke_probe_cmd = Some(check_uv);
 
         let card = execute_manifest(&m, b"fixture", tmp.path(), HostOs::current()).await;
         assert_eq!(card.verdict, Verdict::Pass);
@@ -1377,11 +1397,19 @@ mod tests {
             AdapterKind::NodeEphemeral,
             vec![HostOs::Linux, HostOs::Macos, HostOs::Windows],
         );
-        m.provision_cmd = Some(vec![
-            "sh".into(),
-            "-c".into(),
-            "mkdir -p sub && echo ready > sub/hello.txt && echo '{\"dependencies\":{\"vite\":\"^5.0.0\"}}' > package.json".into(),
-        ]);
+        m.provision_cmd = Some(if cfg!(windows) {
+            vec![
+                "cmd".into(),
+                "/C".into(),
+                r#"mkdir sub && echo ready> sub\hello.txt && echo {"dependencies":{"vite":"^5.0.0"}}> package.json"#.into(),
+            ]
+        } else {
+            vec![
+                "sh".into(),
+                "-c".into(),
+                "mkdir -p sub && echo ready > sub/hello.txt && echo '{\"dependencies\":{\"vite\":\"^5.0.0\"}}' > package.json".into(),
+            ]
+        });
 
         let mut session = LiveTrySession::start(&m, tmp.path(), HostOs::current())
             .await
@@ -1400,8 +1428,13 @@ mod tests {
         assert!(sub_ls.entries.iter().any(|e| e.name == "hello.txt"));
         assert!(session.list_sandbox_dir("../..").is_err());
 
+        let read_cmd = if cfg!(windows) {
+            "type hello.txt"
+        } else {
+            "cat hello.txt"
+        };
         let out = session
-            .exec_command_in("cat hello.txt", Some("sub"))
+            .exec_command_in(read_cmd, Some("sub"))
             .await
             .expect("exec in sub");
         assert_eq!(out.exit_code, 0);
@@ -1475,12 +1508,21 @@ mod tests {
             AdapterKind::NodeEphemeral,
             vec![HostOs::Linux, HostOs::Macos, HostOs::Windows],
         );
-        m.provision_cmd = Some(vec![
-            "sh".into(),
-            "-c".into(),
-            "echo '{\"name\":\"4ndr0mpv\",\"scripts\":{\"verify:all\":\"echo ok\"}}' > package.json"
-                .into(),
-        ]);
+        m.provision_cmd = Some(if cfg!(windows) {
+            vec![
+                "cmd".into(),
+                "/C".into(),
+                r#"echo {"name":"4ndr0mpv","scripts":{"verify:all":"echo ok"}}> package.json"#
+                    .into(),
+            ]
+        } else {
+            vec![
+                "sh".into(),
+                "-c".into(),
+                "echo '{\"name\":\"4ndr0mpv\",\"scripts\":{\"verify:all\":\"echo ok\"}}' > package.json"
+                    .into(),
+            ]
+        });
 
         let mut session = LiveTrySession::start(&m, tmp.path(), HostOs::current())
             .await

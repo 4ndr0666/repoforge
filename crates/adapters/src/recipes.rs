@@ -906,6 +906,28 @@ impl LiveTrySession {
         })
     }
 
+    fn shell_command_invocation(
+        command: &str,
+        target_dir: Option<&Path>,
+    ) -> (&'static str, Vec<String>) {
+        if cfg!(windows) {
+            let full_cmd = match target_dir {
+                Some(dir) => format!("cd /d \"{}\" && {}", dir.display(), command),
+                None => command.to_string(),
+            };
+            ("cmd", vec!["/C".to_string(), full_cmd])
+        } else {
+            let full_cmd = match target_dir {
+                Some(dir) => {
+                    let escaped = dir.display().to_string().replace('\'', "'\"'\"'");
+                    format!("cd '{escaped}' && {command}")
+                }
+                None => command.to_string(),
+            };
+            ("sh", vec!["-c".to_string(), full_cmd])
+        }
+    }
+
     /// Execute an arbitrary shell command inside this isolated sandbox + proxy with an explicit
     /// timeout so long-running dev servers never deadlock the workbench UI.
     async fn exec_command_with_timeout(
@@ -915,12 +937,14 @@ impl LiveTrySession {
         timeout: std::time::Duration,
     ) -> Result<ExecOutput, String> {
         let cwd_rel = rel_cwd.unwrap_or("").trim().trim_start_matches('/');
-        let full_cmd = if cwd_rel.is_empty() || cwd_rel == "." {
-            command.to_string()
+        let target_dir = if cwd_rel.is_empty() || cwd_rel == "." {
+            None
         } else {
             let (_base, target) = self.resolve_inside_work_dir(cwd_rel)?;
-            format!("cd '{}' && {}", target.display(), command)
+            Some(target)
         };
+        let (shell_prog, shell_args) =
+            Self::shell_command_invocation(command, target_dir.as_deref());
 
         let mut run_env = self.extra_env.clone();
         let venv_python = self.sandbox.paths.root.join("venv").join(if cfg!(windows) {
@@ -939,7 +963,7 @@ impl LiveTrySession {
         let started = std::time::Instant::now();
         let res = self
             .sandbox
-            .run_command_async_timeout("sh", &["-c".to_string(), full_cmd], &run_env, timeout)
+            .run_command_async_timeout(shell_prog, &shell_args, &run_env, timeout)
             .await;
         let duration_ms = started.elapsed().as_millis() as u64;
         let snap = self.proxy.snapshot();
@@ -998,12 +1022,14 @@ impl LiveTrySession {
         F: Fn(bool, String) + Send + Sync + 'static,
     {
         let cwd_rel = rel_cwd.unwrap_or("").trim().trim_start_matches('/');
-        let full_cmd = if cwd_rel.is_empty() || cwd_rel == "." {
-            command.to_string()
+        let target_dir = if cwd_rel.is_empty() || cwd_rel == "." {
+            None
         } else {
-            let (_base, target_dir) = self.resolve_inside_work_dir(cwd_rel)?;
-            format!("cd '{}' && {}", target_dir.display(), command)
+            let (_base, target) = self.resolve_inside_work_dir(cwd_rel)?;
+            Some(target)
         };
+        let (shell_prog, shell_args) =
+            Self::shell_command_invocation(command, target_dir.as_deref());
         let mut run_env = self.extra_env.clone();
         let venv_python = self.sandbox.paths.root.join("venv").join(if cfg!(windows) {
             "Scripts/python.exe"
@@ -1019,13 +1045,7 @@ impl LiveTrySession {
         let started = std::time::Instant::now();
         let res = self
             .sandbox
-            .run_command_streaming_timeout(
-                "sh",
-                &["-c".to_string(), full_cmd],
-                &run_env,
-                timeout,
-                on_line,
-            )
+            .run_command_streaming_timeout(shell_prog, &shell_args, &run_env, timeout, on_line)
             .await;
         let duration_ms = started.elapsed().as_millis() as u64;
         let snap = self.proxy.snapshot();
@@ -1753,10 +1773,15 @@ repo_url = "https://github.com/test/terminal-probe"
 commit_sha = "1111111111111111111111111111111111111111"
 adapter = "agent_skill"
 os_matrix = ["linux", "macos", "windows"]
-provision_cmd = ["sh", "-c", "printf ready > ready.txt"]
 "#;
-        let manifest = RepoManifest::parse_and_validate(raw_toml).unwrap();
-        let mut session = LiveTrySession::start(&manifest, tmp.path(), HostOs::Linux)
+        let mut manifest = RepoManifest::parse_and_validate(raw_toml).unwrap();
+        manifest.provision_cmd = Some(if cfg!(windows) {
+            vec!["cmd".into(), "/C".into(), "echo ready > ready.txt".into()]
+        } else {
+            vec!["sh".into(), "-c".into(), "printf ready > ready.txt".into()]
+        });
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut session = LiveTrySession::start(&manifest, tmp.path(), HostOs::current())
             .await
             .expect("start offline session");
 
