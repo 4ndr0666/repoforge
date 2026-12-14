@@ -1369,14 +1369,13 @@ impl LiveTrySession {
             } else {
                 "Terminal"
             };
-            return self
-                .spawn_and_verify_terminal(
-                    "open",
-                    &["-a", app],
-                    &launcher_str,
-                    &format!("macOS {app}"),
-                )
-                .await;
+            self.spawn_and_verify_terminal(
+                "open",
+                &["-a", app],
+                &launcher_str,
+                &format!("macOS {app}"),
+            )
+            .await
         }
 
         #[cfg(target_os = "windows")]
@@ -1399,14 +1398,13 @@ impl LiveTrySession {
                     .await;
             }
             let tail = format!("cd /d \"{work}\" & {run_tail}echo RepoForge Sandbox Ready");
-            return self
-                .spawn_and_verify_terminal(
-                    "cmd.exe",
-                    &["/C", "start", "RepoForge Sandbox", "cmd", "/K", &tail],
-                    "",
-                    "Windows Command Prompt",
-                )
-                .await;
+            self.spawn_and_verify_terminal(
+                "cmd.exe",
+                &["/C", "start", "RepoForge Sandbox", "cmd", "/K", &tail],
+                "",
+                "Windows Command Prompt",
+            )
+            .await
         }
 
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]

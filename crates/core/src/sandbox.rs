@@ -154,8 +154,21 @@ impl SandboxRun {
         extra_env: &BTreeMap<String, String>,
     ) -> Command {
         let mut cmd = Command::new(program);
-        cmd.args(args)
-            .current_dir(&self.paths.work_dir)
+        #[cfg(windows)]
+        {
+            if let Some(script) = extract_windows_cmd_c_script(program, args) {
+                use std::os::windows::process::CommandExt;
+                cmd.args(["/D", "/S", "/C"])
+                    .raw_arg(format!("\"{script}\""));
+            } else {
+                cmd.args(args);
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            cmd.args(args);
+        }
+        cmd.current_dir(&self.paths.work_dir)
             .env_clear()
             .env("HOME", &self.paths.home)
             .env("USERPROFILE", &self.paths.home)
@@ -413,6 +426,7 @@ fn relax_permissions_recursive(path: &Path) {
             }
         }
         #[cfg(not(unix))]
+        #[allow(clippy::permissions_set_readonly_false)]
         {
             let mut perms = meta.permissions();
             if perms.readonly() {
@@ -482,6 +496,18 @@ fn terminate_pid(pid: u32) -> bool {
         .status()
         .map(|s| s.success())
         .unwrap_or(false)
+}
+
+#[cfg(any(windows, test))]
+fn extract_windows_cmd_c_script<'a>(program: &str, args: &'a [String]) -> Option<&'a str> {
+    if (program.eq_ignore_ascii_case("cmd") || program.eq_ignore_ascii_case("cmd.exe"))
+        && args.len() == 2
+        && args[0].eq_ignore_ascii_case("/c")
+    {
+        Some(args[1].as_str())
+    } else {
+        None
+    }
 }
 
 #[cfg(windows)]
@@ -696,7 +722,7 @@ mod tests {
                 "cmd",
                 vec![
                     "/C".to_string(),
-                    "echo alpha& echo beta& echo errline 1>&2".to_string(),
+                    "(echo alpha)&(echo beta)&((echo errline)>&2)".to_string(),
                 ],
             )
         } else {
@@ -729,5 +755,25 @@ mod tests {
         assert!(lines.contains(&(false, "beta".to_string())));
         assert!(lines.contains(&(true, "errline".to_string())));
         assert!(sb.teardown().unwrap());
+    }
+
+    #[test]
+    fn windows_cmd_c_detector_matches_verbatim_script_args() {
+        let args = vec![
+            "/C".to_string(),
+            r#"cd /d "C:\work dir" && echo {"ok":true}"#.to_string(),
+        ];
+        assert_eq!(
+            extract_windows_cmd_c_script("cmd", &args),
+            Some(r#"cd /d "C:\work dir" && echo {"ok":true}"#)
+        );
+        assert_eq!(
+            extract_windows_cmd_c_script("CMD.EXE", &["/c".into(), "echo hi".into()]),
+            Some("echo hi")
+        );
+        assert_eq!(
+            extract_windows_cmd_c_script("sh", &["-c".into(), "echo hi".into()]),
+            None
+        );
     }
 }
