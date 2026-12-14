@@ -55,7 +55,7 @@ jobs:
           Copy-Item LICENSE, README.md, SECURITY.md dist\stage\
           Copy-Item -Recurse registry dist\stage\
           Compress-Archive -Path dist\stage\* -DestinationPath "dist\${{ matrix.archive }}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.archive }}
           path: dist/${{ matrix.archive }}
