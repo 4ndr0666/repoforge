@@ -825,14 +825,18 @@ impl LiveTrySession {
     }
 
     fn resolve_inside_work_dir(&self, rel_path: &str) -> Result<(PathBuf, PathBuf), String> {
-        let base = fs::canonicalize(&self.sandbox.paths.work_dir)
-            .map_err(|e| format!("work_dir canonicalize: {e}"))?;
+        let base = repoforge_core::sandbox::normalize_host_path(
+            fs::canonicalize(&self.sandbox.paths.work_dir)
+                .map_err(|e| format!("work_dir canonicalize: {e}"))?,
+        );
         let clean = rel_path.trim().trim_start_matches('/');
         let target = if clean.is_empty() || clean == "." {
             base.clone()
         } else {
-            fs::canonicalize(base.join(clean))
-                .map_err(|e| format!("path not found '{clean}': {e}"))?
+            repoforge_core::sandbox::normalize_host_path(
+                fs::canonicalize(base.join(clean))
+                    .map_err(|e| format!("path not found '{clean}': {e}"))?,
+            )
         };
         if !target.starts_with(&base) {
             return Err("path traversal outside sandbox work_dir is forbidden".to_string());
@@ -912,7 +916,10 @@ impl LiveTrySession {
     ) -> (&'static str, Vec<String>) {
         if cfg!(windows) {
             let full_cmd = match target_dir {
-                Some(dir) => format!("cd /d \"{}\" && {}", dir.display(), command),
+                Some(dir) => {
+                    let norm = repoforge_core::sandbox::normalize_host_path(dir.to_path_buf());
+                    format!("cd /d \"{}\" && {}", norm.display(), command)
+                }
                 None => command.to_string(),
             };
             ("cmd", vec!["/C".to_string(), full_cmd])

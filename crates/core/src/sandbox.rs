@@ -97,7 +97,7 @@ impl SandboxRun {
     pub fn create(state_dir: &Path, manifest_id: &str) -> Result<Self, SandboxError> {
         let run_id = Uuid::new_v4().to_string();
         fs::create_dir_all(state_dir)?;
-        let abs_state = fs::canonicalize(state_dir)?;
+        let abs_state = normalize_host_path(fs::canonicalize(state_dir)?);
         let journals_dir = abs_state.join("journals");
         let runs_dir = abs_state.join("runs");
         fs::create_dir_all(&journals_dir)?;
@@ -394,6 +394,21 @@ impl Drop for SandboxRun {
     }
 }
 
+/// Strip Windows extended-length verbatim prefixes (`\\?\C:\...`) produced by
+/// `std::fs::canonicalize` so `cmd.exe` (`cd /d`) and child toolchains never reject
+/// the working directory with `CMD does not support UNC paths as current directories`.
+pub fn normalize_host_path(path: PathBuf) -> PathBuf {
+    if let Some(raw) = path.to_str() {
+        if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = raw.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    path
+}
+
 fn remove_dir_all_force(path: &Path) -> Result<(), std::io::Error> {
     if !path.exists() {
         return Ok(());
@@ -402,7 +417,21 @@ fn remove_dir_all_force(path: &Path) -> Result<(), std::io::Error> {
         return Ok(());
     }
     relax_permissions_recursive(path);
-    fs::remove_dir_all(path)
+    let mut last_err = None;
+    for attempt in 0..5 {
+        match fs::remove_dir_all(path) {
+            Ok(()) => return Ok(()),
+            Err(_) if !path.exists() => return Ok(()),
+            Err(e) => {
+                last_err = Some(e);
+                if attempt < 4 {
+                    std::thread::sleep(std::time::Duration::from_millis(40));
+                    relax_permissions_recursive(path);
+                }
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("remove_dir_all failed")))
 }
 
 fn relax_permissions_recursive(path: &Path) {
@@ -523,6 +552,22 @@ fn terminate_pid(pid: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn normalize_host_path_strips_windows_verbatim_prefix() {
+        assert_eq!(
+            super::normalize_host_path(std::path::PathBuf::from(r"\\?\C:\Users\runner\sub")),
+            std::path::PathBuf::from(r"C:\Users\runner\sub")
+        );
+        assert_eq!(
+            super::normalize_host_path(std::path::PathBuf::from(r"\\?\UNC\server\share\dir")),
+            std::path::PathBuf::from(r"\\server\share\dir")
+        );
+        assert_eq!(
+            super::normalize_host_path(std::path::PathBuf::from("/tmp/sandbox/sub")),
+            std::path::PathBuf::from("/tmp/sandbox/sub")
+        );
+    }
+
     use super::*;
     use std::time::Instant;
     use tempfile::tempdir;
