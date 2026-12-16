@@ -25,6 +25,6 @@ uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
 tokio = { version = "1", features = ["full"] }
-axum = "0.7"
+axum = "0.8"
 futures-core = "0.3"
 tempfile = "3"
