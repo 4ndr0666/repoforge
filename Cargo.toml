@@ -4,6 +4,7 @@ members = [
     "crates/adapters",
     "crates/cli",
     "crates/ui",
+    "crates/sipe-guard",
 ]
 resolver = "2"
 
