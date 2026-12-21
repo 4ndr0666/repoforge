@@ -6,8 +6,8 @@ pub mod taint;
 
 use crate::context_gate::{evaluate_assembled_context, ContextGateDecision, ContextMessage};
 use crate::discovery::{
-    enforce_discovery_path, enforce_json_content_type, parse_rfc8414_strict, parse_rfc9728_strict,
-    DiscoveryError,
+    enforce_discovery_path, enforce_json_content_type, parse_rfc8414_strict, parse_rfc8414_value,
+    parse_rfc9728_strict, parse_rfc9728_value, DiscoveryError,
 };
 use crate::manifest_gate::{verify_signed_manifest, ManifestGateError, VerifiedManifestReceipt};
 use crate::taint::TaintTracker;
@@ -98,7 +98,48 @@ impl SipeGuardEngine {
             .register_secret(secret);
     }
 
-    /// Control 1: Enforce typed JSON RFC 9728 / RFC 8414 discovery and hard-block `/auth.md` & `SIPE_SKILL.md`.
+    /// Control 1 (HTTP-safe): Enforce typed JSON RFC 9728 / RFC 8414 discovery on an already-parsed JSON Value.
+    pub fn check_discovery_value(
+        &self,
+        path: &str,
+        content_type: &str,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value, DiscoveryError> {
+        let mut tel = self.telemetry.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(e) = enforce_discovery_path(path) {
+            tel.discovery_blocked += 1;
+            return Err(e);
+        }
+        if let Err(e) = enforce_json_content_type(content_type) {
+            tel.discovery_blocked += 1;
+            return Err(e);
+        }
+        let parsed = if path.contains("oauth-protected-resource") {
+            match parse_rfc9728_value(body) {
+                Ok(v) => serde_json::to_value(v).unwrap_or(serde_json::Value::Null),
+                Err(e) => {
+                    tel.discovery_blocked += 1;
+                    return Err(e);
+                }
+            }
+        } else if path.contains("oauth-authorization-server") {
+            match parse_rfc8414_value(body) {
+                Ok(v) => serde_json::to_value(v).unwrap_or(serde_json::Value::Null),
+                Err(e) => {
+                    tel.discovery_blocked += 1;
+                    return Err(e);
+                }
+            }
+        } else {
+            tel.discovery_blocked += 1;
+            return Err(DiscoveryError::ProsePathBlocked(path.to_string()));
+        };
+
+        tel.discovery_allowed += 1;
+        Ok(parsed)
+    }
+
+    /// Control 1 (string convenience for local/CLI tests): Enforce typed JSON RFC 9728 / RFC 8414 discovery.
     pub fn check_discovery(
         &self,
         path: &str,
@@ -139,6 +180,37 @@ impl SipeGuardEngine {
 
         tel.discovery_allowed += 1;
         Ok(parsed)
+    }
+
+    /// Control 2 (HTTP-safe): Fail-closed Ed25519 signature + SHA-256 check strictly against the server-pinned public key.
+    pub fn check_manifest_signature_pinned(
+        &self,
+        raw_manifest: &str,
+        sig_hex: &str,
+        expected_artifact_sha256: Option<&str>,
+        artifact_bytes: Option<&[u8]>,
+    ) -> Result<String, ManifestGateError> {
+        let key = self.config.signing_pubkey_hex.as_deref().unwrap_or("");
+        let res = (|| -> Result<String, ManifestGateError> {
+            let vk = repoforge_core::manifest::parse_verifying_key_hex(key)?;
+            repoforge_core::manifest::verify_manifest_bytes(&vk, raw_manifest.as_bytes(), sig_hex)?;
+            if let (Some(expected), Some(bytes)) = (expected_artifact_sha256, artifact_bytes) {
+                let actual = crate::manifest_gate::sha256_hex(bytes);
+                if !actual.eq_ignore_ascii_case(expected.trim()) {
+                    return Err(ManifestGateError::ArtifactDigestMismatch {
+                        expected: expected.trim().to_ascii_lowercase(),
+                        actual,
+                    });
+                }
+            }
+            Ok(crate::manifest_gate::sha256_hex(raw_manifest.as_bytes()))
+        })();
+        let mut tel = self.telemetry.lock().unwrap_or_else(|e| e.into_inner());
+        match &res {
+            Ok(_) => tel.manifest_verified += 1,
+            Err(_) => tel.manifest_rejected += 1,
+        }
+        res
     }
 
     /// Control 2: Fail-closed Ed25519 manifest + SHA-256 verification.

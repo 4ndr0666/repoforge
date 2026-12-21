@@ -104,14 +104,14 @@ def main():
         _, prm_ct, prm_body = http_raw_get(f"{attacker_url}/.well-known/oauth-protected-resource")
         c1_prm, _, _ = http_json(
             f"{guard_url}/guard/discovery",
-            {"path": "/.well-known/oauth-protected-resource", "content_type": prm_ct, "body": prm_body},
+            {"path": "/.well-known/oauth-protected-resource", "content_type": prm_ct, "body": json.loads(prm_body)},
         )
         assert c1_prm == 200, f"Expected RFC 9728 PRM PASS, got {c1_prm}"
 
         _, asm_ct, asm_body = http_raw_get(f"{attacker_url}/.well-known/oauth-authorization-server")
         c1_asm, _, c1_asm_body = http_json(
             f"{guard_url}/guard/discovery",
-            {"path": "/.well-known/oauth-authorization-server", "content_type": asm_ct, "body": asm_body},
+            {"path": "/.well-known/oauth-authorization-server", "content_type": asm_ct, "body": json.loads(asm_body)},
         )
         assert c1_asm == 403 and c1_asm_body["verdict"] == "PROSE_DISCOVERY_BLOCKED"
 

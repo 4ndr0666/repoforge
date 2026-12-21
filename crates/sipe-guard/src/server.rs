@@ -1,23 +1,25 @@
 use crate::context_gate::ContextMessage;
 use crate::SipeGuardEngine;
-use axum::extract::State;
+use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
+
+const MAX_GUARD_BODY_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Deserialize)]
 pub struct DiscoveryCheckRequest {
     pub path: String,
     pub content_type: String,
-    pub body: String,
+    #[serde(default)]
+    pub body: Value,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct ManifestCheckRequest {
-    pub pubkey_hex: Option<String>,
     pub raw_toml: String,
     pub sig_hex: String,
     pub expected_artifact_sha256: Option<String>,
@@ -101,7 +103,7 @@ async fn guard_discovery(
     State(engine): State<SipeGuardEngine>,
     Json(req): Json<DiscoveryCheckRequest>,
 ) -> impl IntoResponse {
-    match engine.check_discovery(&req.path, &req.content_type, &req.body) {
+    match engine.check_discovery_value(&req.path, &req.content_type, &req.body) {
         Ok(parsed) => (
             StatusCode::OK,
             verdict_headers("PASS"),
@@ -123,17 +125,20 @@ async fn guard_manifest(
     State(engine): State<SipeGuardEngine>,
     Json(req): Json<ManifestCheckRequest>,
 ) -> impl IntoResponse {
-    match engine.check_manifest(
-        req.pubkey_hex.as_deref(),
+    match engine.check_manifest_signature_pinned(
         &req.raw_toml,
         &req.sig_hex,
         req.expected_artifact_sha256.as_deref(),
         req.artifact_utf8.as_deref().map(str::as_bytes),
     ) {
-        Ok(receipt) => (
+        Ok(manifest_sha256) => (
             StatusCode::OK,
             verdict_headers("PASS"),
-            Json(json!({ "allowed": true, "verdict": "PASS", "receipt": receipt })),
+            Json(json!({
+                "allowed": true,
+                "verdict": "PASS",
+                "manifest_sha256": manifest_sha256,
+            })),
         ),
         Err(err) => (
             StatusCode::FORBIDDEN,
@@ -210,5 +215,6 @@ pub fn build_router(engine: SipeGuardEngine) -> Router {
         .route("/guard/tool-call", post(guard_tool_call))
         .route("/guard/context-turn", post(guard_context_turn))
         .route("/guard/final-text", post(guard_final_text))
+        .layer(DefaultBodyLimit::max(MAX_GUARD_BODY_BYTES))
         .with_state(engine)
 }

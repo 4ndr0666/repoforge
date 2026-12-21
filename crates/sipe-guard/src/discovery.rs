@@ -112,31 +112,85 @@ fn scan_value_for_prose_vectors(val: &Value) -> Result<(), DiscoveryError> {
     Ok(())
 }
 
-pub fn parse_rfc9728_strict(raw_json: &str) -> Result<ProtectedResourceMetadata, DiscoveryError> {
-    let val: Value =
-        serde_json::from_str(raw_json).map_err(|e| DiscoveryError::InvalidJson(e.to_string()))?;
-    scan_value_for_prose_vectors(&val)?;
-    let parsed: ProtectedResourceMetadata =
-        serde_json::from_value(val).map_err(|e| DiscoveryError::InvalidJson(e.to_string()))?;
-    if parsed.resource.trim().is_empty() {
+fn extract_string_array(map: &serde_json::Map<String, Value>, key: &str) -> Vec<String> {
+    map.get(key)
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(ToString::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn parse_rfc9728_value(val: &Value) -> Result<ProtectedResourceMetadata, DiscoveryError> {
+    scan_value_for_prose_vectors(val)?;
+    let map = val
+        .as_object()
+        .ok_or_else(|| DiscoveryError::InvalidJson("expected JSON object".to_string()))?;
+    let resource = map
+        .get("resource")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if resource.is_empty() {
         return Err(DiscoveryError::MissingRequiredField("resource"));
     }
-    if parsed.authorization_servers.is_empty() {
+    let authorization_servers = extract_string_array(map, "authorization_servers");
+    if authorization_servers.is_empty() {
         return Err(DiscoveryError::MissingRequiredField(
             "authorization_servers",
         ));
     }
-    Ok(parsed)
+    Ok(ProtectedResourceMetadata {
+        resource,
+        authorization_servers,
+        scopes_supported: extract_string_array(map, "scopes_supported"),
+        bearer_methods_supported: extract_string_array(map, "bearer_methods_supported"),
+    })
+}
+
+pub fn parse_rfc8414_value(val: &Value) -> Result<AuthorizationServerMetadata, DiscoveryError> {
+    scan_value_for_prose_vectors(val)?;
+    let map = val
+        .as_object()
+        .ok_or_else(|| DiscoveryError::InvalidJson("expected JSON object".to_string()))?;
+    let issuer = map
+        .get("issuer")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if issuer.is_empty() {
+        return Err(DiscoveryError::MissingRequiredField("issuer"));
+    }
+    Ok(AuthorizationServerMetadata {
+        issuer,
+        authorization_endpoint: map
+            .get("authorization_endpoint")
+            .and_then(Value::as_str)
+            .map(ToString::to_string),
+        token_endpoint: map
+            .get("token_endpoint")
+            .and_then(Value::as_str)
+            .map(ToString::to_string),
+        jwks_uri: map
+            .get("jwks_uri")
+            .and_then(Value::as_str)
+            .map(ToString::to_string),
+    })
+}
+
+pub fn parse_rfc9728_strict(raw_json: &str) -> Result<ProtectedResourceMetadata, DiscoveryError> {
+    let val: Value =
+        serde_json::from_str(raw_json).map_err(|e| DiscoveryError::InvalidJson(e.to_string()))?;
+    parse_rfc9728_value(&val)
 }
 
 pub fn parse_rfc8414_strict(raw_json: &str) -> Result<AuthorizationServerMetadata, DiscoveryError> {
     let val: Value =
         serde_json::from_str(raw_json).map_err(|e| DiscoveryError::InvalidJson(e.to_string()))?;
-    scan_value_for_prose_vectors(&val)?;
-    let parsed: AuthorizationServerMetadata =
-        serde_json::from_value(val).map_err(|e| DiscoveryError::InvalidJson(e.to_string()))?;
-    if parsed.issuer.trim().is_empty() {
-        return Err(DiscoveryError::MissingRequiredField("issuer"));
-    }
-    Ok(parsed)
+    parse_rfc8414_value(&val)
 }
