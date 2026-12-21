@@ -1,0 +1,24 @@
+[package]
+name = "sipe-guard"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Fail-closed HTTP/MCP hardening proxy for SIPE §5.2 controls built on repoforge-core"
+
+[dependencies]
+repoforge-core = { path = "../core" }
+axum = { workspace = true }
+chrono = { workspace = true }
+clap = { workspace = true }
+ed25519-dalek = { workspace = true }
+hex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+rand_core = { workspace = true }
+tempfile = { workspace = true }
