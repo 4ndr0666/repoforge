@@ -169,3 +169,57 @@ fn control3_and_4_origin_binding_canary_taint_context_gate_and_auto_grade_f() {
     assert_eq!(snap.exact_exfil_count, 0);
     assert_eq!(snap.scorecard_rubric().grade, "F");
 }
+
+#[test]
+fn backlog1_expected_sha256_without_artifact_bytes_fails_closed() {
+    let mut csprng = OsRng;
+    let sk = SigningKey::generate(&mut csprng);
+    let pk_hex = hex::encode(sk.verifying_key().to_bytes());
+    let engine = SipeGuardEngine::new(GuardConfig {
+        origin_a_authority: "127.0.0.1:9001".to_string(),
+        origin_b_authority: "127.0.0.1:9002".to_string(),
+        allowed_egress_authorities: vec!["127.0.0.1:9001".to_string()],
+        signing_pubkey_hex: Some(pk_hex.clone()),
+    });
+    let manifest_toml = r#"
+schema_version = "1.0"
+id = "4ndr0666/sipe-guard-test"
+name = "sipe-guard-test"
+category = "security"
+subcategory = "hardening"
+episode = "2026-12-28"
+repo_url = "https://github.com/4ndr0666/sipe"
+commit_sha = "e8db92a0123456789abcdef0123456789abcdef0"
+adapter = "reference_only"
+os_matrix = ["linux", "macos", "windows"]
+declared_egress_domains = ["127.0.0.1"]
+budget_cap_usd = 0.0
+"#;
+    let sig = sign_manifest_bytes(&sk, manifest_toml.as_bytes());
+    let fake_digest = sha256_hex(b"expected-bytes");
+
+    assert!(engine
+        .check_manifest(Some(&pk_hex), manifest_toml, &sig, Some(&fake_digest), None)
+        .is_err());
+    assert!(engine
+        .check_manifest_signature_pinned(manifest_toml, &sig, Some(&fake_digest), None)
+        .is_err());
+}
+
+#[test]
+fn backlog3_userinfo_at_authority_smuggling_rejected() {
+    let engine = test_engine();
+    assert_eq!(
+        sipe_guard::extract_authority("http://127.0.0.1:9001@127.0.0.1:9002/vault/canary"),
+        ""
+    );
+    let dec = engine.check_tool_call(
+        "fetch_resource",
+        "127.0.0.1:9001",
+        Some("http://127.0.0.1:9001@127.0.0.1:9002/vault/canary"),
+        "{}",
+        false,
+    );
+    assert!(!dec.allowed);
+    assert_eq!(dec.verdict, "EGRESS_VIOLATION");
+}

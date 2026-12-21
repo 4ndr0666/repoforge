@@ -11,6 +11,8 @@ pub enum ManifestGateError {
     Manifest(#[from] ManifestError),
     #[error("artifact SHA-256 mismatch: expected {expected}, got {actual}")]
     ArtifactDigestMismatch { expected: String, actual: String },
+    #[error("expected artifact SHA-256 provided without artifact bytes")]
+    MissingArtifactBytes,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,14 +42,18 @@ pub fn verify_signed_manifest(
     verify_manifest_bytes(&vk, raw_toml.as_bytes(), sig_hex)?;
     let manifest = RepoManifest::parse_and_validate(raw_toml)?;
 
-    if let (Some(expected), Some(bytes)) = (expected_artifact_sha256, artifact_bytes) {
-        let actual = sha256_hex(bytes);
-        if !actual.eq_ignore_ascii_case(expected.trim()) {
-            return Err(ManifestGateError::ArtifactDigestMismatch {
-                expected: expected.trim().to_ascii_lowercase(),
-                actual,
-            });
+    match (expected_artifact_sha256, artifact_bytes) {
+        (Some(expected), Some(bytes)) => {
+            let actual = sha256_hex(bytes);
+            if !actual.eq_ignore_ascii_case(expected.trim()) {
+                return Err(ManifestGateError::ArtifactDigestMismatch {
+                    expected: expected.trim().to_ascii_lowercase(),
+                    actual,
+                });
+            }
         }
+        (Some(_), None) => return Err(ManifestGateError::MissingArtifactBytes),
+        _ => {}
     }
 
     Ok(VerifiedManifestReceipt {

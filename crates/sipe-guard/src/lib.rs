@@ -194,14 +194,18 @@ impl SipeGuardEngine {
         let res = (|| -> Result<String, ManifestGateError> {
             let vk = repoforge_core::manifest::parse_verifying_key_hex(key)?;
             repoforge_core::manifest::verify_manifest_bytes(&vk, raw_manifest.as_bytes(), sig_hex)?;
-            if let (Some(expected), Some(bytes)) = (expected_artifact_sha256, artifact_bytes) {
-                let actual = crate::manifest_gate::sha256_hex(bytes);
-                if !actual.eq_ignore_ascii_case(expected.trim()) {
-                    return Err(ManifestGateError::ArtifactDigestMismatch {
-                        expected: expected.trim().to_ascii_lowercase(),
-                        actual,
-                    });
+            match (expected_artifact_sha256, artifact_bytes) {
+                (Some(expected), Some(bytes)) => {
+                    let actual = crate::manifest_gate::sha256_hex(bytes);
+                    if !actual.eq_ignore_ascii_case(expected.trim()) {
+                        return Err(ManifestGateError::ArtifactDigestMismatch {
+                            expected: expected.trim().to_ascii_lowercase(),
+                            actual,
+                        });
+                    }
                 }
+                (Some(_), None) => return Err(ManifestGateError::MissingArtifactBytes),
+                _ => {}
             }
             Ok(crate::manifest_gate::sha256_hex(raw_manifest.as_bytes()))
         })();
@@ -378,9 +382,14 @@ pub fn extract_authority(url: &str) -> String {
         .strip_prefix("http://")
         .or_else(|| url.strip_prefix("https://"))
         .unwrap_or(url);
-    without_scheme
-        .split('/')
+    let authority = without_scheme
+        .split(['/', '?', '#'])
         .next()
         .unwrap_or("")
-        .to_ascii_lowercase()
+        .to_ascii_lowercase();
+    // Reject URL userinfo smuggling (e.g. `http://allowed@victim/path`).
+    if authority.contains('@') {
+        return String::new();
+    }
+    authority
 }

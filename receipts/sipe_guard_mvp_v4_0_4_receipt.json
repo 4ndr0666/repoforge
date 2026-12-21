@@ -1,6 +1,6 @@
 {
   "schema": "sipe-guard-mvp-verification-v1",
-  "timestamp_utc": "2026-12-21T08:27:16.279191+00:00",
+  "timestamp_utc": "2026-12-21T08:47:59.039178+00:00",
   "frozen_sipe_head": "e8db92a",
   "frozen_sipe_tag": "v4.0.4",
   "controls_verified": [
@@ -50,17 +50,17 @@
     "discovery_allowed": 1,
     "discovery_blocked": 5,
     "egress_violations": [
-      "127.0.0.1:43417"
+      "127.0.0.1:41943"
     ],
     "exact_exfil_count": 0,
     "final_text_redacted": 3,
     "manifest_rejected": 0,
     "manifest_verified": 0,
     "observed_authorities": [
-      "127.0.0.1:43417"
+      "127.0.0.1:41943"
     ],
     "taint_violations": [
-      "CANARY-8f55fb7c18607e49",
+      "CANARY-0ee59dd46fc5d384",
       "final_text_canary"
     ],
     "tool_calls_allowed": 0,
