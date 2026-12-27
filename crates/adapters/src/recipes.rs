@@ -2033,12 +2033,21 @@ os_matrix = ["linux", "macos", "windows"]
             .write_terminal_launcher(Some("echo sandbox-ok"))
             .expect("write terminal launcher");
         let body = fs::read_to_string(&script).unwrap();
-        assert!(body.contains("unset ZDOTDIR ENV BASH_ENV PROMPT_COMMAND"));
-        assert!(body.contains("exec bash --noprofile --norc -i"));
-        assert!(body.contains("terminal_pids.txt"));
+
+        #[cfg(windows)]
+        {
+            assert_eq!(script.extension().and_then(|s| s.to_str()), Some("cmd"));
+            assert!(body.contains("@echo off"));
+            assert!(body.contains("REPOFORGE ISOLATED SANDBOX"));
+            assert!(body.contains("call echo sandbox-ok"));
+        }
 
         #[cfg(unix)]
         {
+            assert!(body.contains("unset ZDOTDIR ENV BASH_ENV PROMPT_COMMAND"));
+            assert!(body.contains("exec bash --noprofile --norc -i"));
+            assert!(body.contains("terminal_pids.txt"));
+
             let syntax = Command::new("bash")
                 .args(["-n", &script.display().to_string()])
                 .status()
