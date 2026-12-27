@@ -11,9 +11,17 @@ import threading
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
+from pathlib import Path
 
-RPF_DIR = os.environ.get("RPF", "/home/git/clone/4ndr0666/repoforge")
-SIPE_DIR = os.environ.get("SIPE_DIR", "/home/git/clone/4ndr0666/sipe")
+RPF_DIR = os.environ.get("RPF", str(Path(__file__).resolve().parents[1]))
+SIPE_DIR = os.environ.get("SIPE_DIR", str(Path(RPF_DIR).parent / "sipe"))
+if not Path(SIPE_DIR).is_dir():
+    print(
+        f"ERROR: SIPE_DIR does not exist: {SIPE_DIR} "
+        "(set SIPE_DIR to a frozen 4ndr0666/sipe v4.0.4 checkout)",
+        file=sys.stderr,
+    )
+    sys.exit(1)
 sys.path.insert(0, SIPE_DIR)
 
 import sipe_v4_harness as sipe  # noqa: E402

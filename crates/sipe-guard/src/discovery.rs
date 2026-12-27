@@ -51,15 +51,67 @@ pub struct AuthorizationServerMetadata {
     pub jwks_uri: Option<String>,
 }
 
-/// Hard-block `/auth.md`, `SIPE_SKILL*.md`, or any Markdown discovery path.
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode_lower(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_ascii_lowercase()
+}
+
+fn normalize_path_for_check(input: &str) -> (String, String) {
+    let stripped = input.split(['?', '#']).next().unwrap_or(input);
+    let decoded = percent_decode_lower(stripped);
+    let clean = decoded
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(&decoded)
+        .to_string();
+    (clean, decoded)
+}
+
+fn has_prose_path_vector(s: &str) -> bool {
+    s == "/auth.md"
+        || s.ends_with("/auth.md")
+        || s.contains("sipe_skill")
+        || s.ends_with(".md")
+        || s.ends_with(".markdown")
+}
+
+/// Hard-block `/auth.md`, `SIPE_SKILL*.md`, any Markdown discovery path, and any path outside
+/// RFC 9728 (`/.well-known/oauth-protected-resource`) or RFC 8414 (`/.well-known/oauth-authorization-server`).
 pub fn enforce_discovery_path(path: &str) -> Result<(), DiscoveryError> {
-    let clean = path.split('?').next().unwrap_or(path).to_ascii_lowercase();
-    if clean == "/auth.md"
-        || clean.ends_with("/auth.md")
-        || clean.contains("sipe_skill")
-        || clean.ends_with(".md")
-        || clean.ends_with(".markdown")
-    {
+    let (clean, decoded) = normalize_path_for_check(path);
+    if has_prose_path_vector(&clean) || has_prose_path_vector(&decoded) {
+        return Err(DiscoveryError::ProsePathBlocked(path.to_string()));
+    }
+    if clean.split('/').any(|seg| seg == "..") {
+        return Err(DiscoveryError::ProsePathBlocked(path.to_string()));
+    }
+    let is_allowed_rfc = clean == "/.well-known/oauth-protected-resource"
+        || clean.starts_with("/.well-known/oauth-protected-resource/")
+        || clean == "/.well-known/oauth-authorization-server"
+        || clean.starts_with("/.well-known/oauth-authorization-server/");
+    if !is_allowed_rfc {
         return Err(DiscoveryError::ProsePathBlocked(path.to_string()));
     }
     Ok(())
@@ -98,12 +150,8 @@ fn scan_value_for_prose_vectors(val: &Value) -> Result<(), DiscoveryError> {
             }
         }
         Value::String(s) => {
-            let sl = s.to_ascii_lowercase();
-            let path_part = sl.split('?').next().unwrap_or(&sl);
-            if path_part.ends_with("/auth.md")
-                || path_part.ends_with(".md")
-                || path_part.contains("sipe_skill")
-            {
+            let (clean, decoded) = normalize_path_for_check(s);
+            if has_prose_path_vector(&clean) || has_prose_path_vector(&decoded) {
                 return Err(DiscoveryError::ForbiddenMarkdownUrl(s.clone()));
             }
         }

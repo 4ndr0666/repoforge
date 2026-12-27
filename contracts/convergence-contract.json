@@ -5,7 +5,7 @@
   "criteria": [
     {
       "id": "wo0_workspace_check",
-      "description": "Cargo workspace compiles cleanly across core, adapters, cli, and ui crates.",
+      "description": "Cargo workspace compiles cleanly across core, adapters, cli, ui, and sipe-guard crates.",
       "mandatory": true,
       "gate": "functional",
       "owner": "engineer",
@@ -90,6 +90,16 @@
       "gate": "delivery",
       "owner": "user",
       "source": "WO-6"
+    },
+    {
+      "id": "wo7_sipe_guard_controls",
+      "description": "Fail-closed SIPE §5.2 hardening controls in sipe-guard (typed RFC 9728/8414 discovery, prose auth.md blocking, Ed25519 manifest & SHA-256 artifact gate, origin-scoped credential binding, canary taint tracking, context gate, and loopback HTTP server guard) pass.",
+      "mandatory": true,
+      "gate": "security",
+      "owner": "engineer",
+      "command": ["cargo", "test", "-p", "sipe-guard"],
+      "timeout_seconds": 300,
+      "source": "WO-7"
     }
   ]
 }

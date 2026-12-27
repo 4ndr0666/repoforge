@@ -186,7 +186,7 @@ fn has_desktop_display() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some()
 }
 
-fn is_auto_bootstrap_bin(bin: &str) -> bool {
+pub fn is_auto_bootstrap_bin(bin: &str) -> bool {
     matches!(bin, "uv" | "zig" | "go" | "yt-dlp" | "whisper")
 }
 
@@ -218,6 +218,26 @@ pub fn build_system_install_plan(bin: &str, host: &HostEnvInfo) -> Option<(Strin
                         "cargo"
                     }
                 }
+                "rustc" => {
+                    if matches!(pm, "pacman" | "dnf" | "zypper" | "apk" | "xbps-install") {
+                        "rust"
+                    } else {
+                        "rustc"
+                    }
+                }
+                "python3" | "python" => {
+                    if pm == "pacman" {
+                        "python"
+                    } else {
+                        "python3"
+                    }
+                }
+                "dotnet" => match pm {
+                    "pacman" => "dotnet-sdk",
+                    "apt-get" | "nala" | "dnf" | "zypper" => "dotnet-sdk-8.0",
+                    "apk" => "dotnet8-sdk",
+                    _ => "dotnet-sdk",
+                },
                 "go" => {
                     if matches!(pm, "apt-get" | "nala") {
                         "golang-go"
@@ -276,6 +296,15 @@ pub fn build_system_install_plan(bin: &str, host: &HostEnvInfo) -> Option<(Strin
                 "node" => ("Install node via Homebrew".to_string(), "brew install node".to_string()),
                 "npm" => ("Install npm (via Node.js) with Homebrew".to_string(), "brew install node".to_string()),
                 "cargo" => ("Install rust/cargo via Homebrew".to_string(), "brew install rust".to_string()),
+                "rustc" => ("Install rust/rustc via Homebrew".to_string(), "brew install rust".to_string()),
+                "python3" | "python" => (
+                    "Install Python 3 via Homebrew".to_string(),
+                    "brew install python".to_string(),
+                ),
+                "dotnet" => (
+                    "Install .NET SDK via Homebrew".to_string(),
+                    "brew install --cask dotnet-sdk".to_string(),
+                ),
                 "go" => ("Install Go via Homebrew".to_string(), "brew install go".to_string()),
                 _ => return None,
             };
@@ -290,6 +319,9 @@ pub fn build_system_install_plan(bin: &str, host: &HostEnvInfo) -> Option<(Strin
                 "node" => ("OpenJS.NodeJS.LTS", "nodejs-lts", "nodejs-lts"),
                 "npm" => ("OpenJS.NodeJS.LTS", "nodejs-lts", "nodejs-lts"),
                 "cargo" => ("Rustlang.Rustup", "rustup.install", "rustup"),
+                "rustc" => ("Rustlang.Rustup", "rustup.install", "rustup"),
+                "python3" | "python" => ("Python.Python.3.12", "python3", "python"),
+                "dotnet" => ("Microsoft.DotNet.SDK.8", "dotnet-sdk", "dotnet-sdk"),
                 "go" => ("GoLang.Go", "golang", "go"),
                 _ => return None,
             };
@@ -698,6 +730,7 @@ fn spawn_linux_provision_terminal(
     let escaped = install_cmd.replace('\'', "'\\''");
     let script = format!(
         "#!/bin/sh\n\
+         trap 'rm -f \"$0\"' EXIT\n\
          printf '\\033[36m=== RepoForge Cross-Platform Dependency Provisioner ===\\033[0m\\n'\n\
          printf 'Target: {bin}\\n'\n\
          printf 'Command: {escal} sh -ec ...\\n\\n'\n\
@@ -710,7 +743,8 @@ fn spawn_linux_provision_terminal(
            printf '\\033[31m[FAIL] Provisioning exited with code %s.\\033[0m\\n' \"$ec\"\n\
          fi\n\
          printf 'Press Enter to close...'\n\
-         read -r _\n"
+         read -r _\n\
+         rm -f \"$0\"\n"
     );
     std::fs::write(&script_path, script).map_err(|e| format!("write script: {e}"))?;
     #[cfg(unix)]
@@ -723,12 +757,15 @@ fn spawn_linux_provision_terminal(
     if let Ok(custom) = std::env::var("REPOFORGE_TERMINAL") {
         let term = custom.trim();
         if !term.is_empty() && crate::binary_exists_on_path(term) {
-            Command::new(term)
+            if let Err(e) = Command::new(term)
                 .args(["-e", &script_str])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()
-                .map_err(|e| format!("spawn {term}: {e}"))?;
+            {
+                let _ = std::fs::remove_file(&script_path);
+                return Err(format!("spawn {term}: {e}"));
+            }
             return Ok(term.to_string());
         }
     }
@@ -747,16 +784,20 @@ fn spawn_linux_provision_terminal(
 
     for (term, args) in candidates {
         if crate::binary_exists_on_path(term) {
-            Command::new(term)
+            if let Err(e) = Command::new(term)
                 .args(*args)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()
-                .map_err(|e| format!("spawn {term}: {e}"))?;
+            {
+                let _ = std::fs::remove_file(&script_path);
+                return Err(format!("spawn {term}: {e}"));
+            }
             return Ok((*term).to_string());
         }
     }
 
+    let _ = std::fs::remove_file(&script_path);
     Err("no supported desktop terminal emulator found on PATH".to_string())
 }
 
@@ -876,5 +917,111 @@ preflight_binaries = ["git"]
         assert!(is_auto_bootstrap_bin("go"));
         assert!(is_auto_bootstrap_bin("zig"));
         assert!(is_auto_bootstrap_bin("uv"));
+    }
+
+    #[test]
+    fn system_install_plan_covers_rustc_python_and_dotnet_cross_platform() {
+        let linux_pms = [
+            ("pacman", "rust", "python", "dotnet-sdk"),
+            ("nala", "rustc", "python3", "dotnet-sdk-8.0"),
+            ("apt-get", "rustc", "python3", "dotnet-sdk-8.0"),
+            ("dnf", "rust", "python3", "dotnet-sdk-8.0"),
+            ("zypper", "rust", "python3", "dotnet-sdk-8.0"),
+            ("apk", "rust", "python3", "dotnet8-sdk"),
+            ("xbps-install", "rust", "python3", "dotnet-sdk"),
+            ("eopkg", "rustc", "python3", "dotnet-sdk"),
+        ];
+        for (pm, rustc_pkg, py_pkg, dotnet_pkg) in linux_pms {
+            let host = HostEnvInfo {
+                os: "linux".into(),
+                arch: "x86_64".into(),
+                distro: "test".into(),
+                package_manager: Some(pm.into()),
+                escalation_tool: Some("sudo".into()),
+                init_manager: None,
+            };
+            let (_, rcmd, relev) = build_system_install_plan("rustc", &host).expect("rustc plan");
+            assert!(
+                rcmd.contains(pm) && rcmd.contains(rustc_pkg),
+                "{pm}: {rcmd}"
+            );
+            assert!(relev);
+            for py_bin in ["python3", "python"] {
+                let (_, pcmd, pelev) =
+                    build_system_install_plan(py_bin, &host).expect("python plan");
+                assert!(pcmd.contains(pm) && pcmd.contains(py_pkg), "{pm}: {pcmd}");
+                assert!(pelev);
+            }
+            let (_, dcmd, delev) = build_system_install_plan("dotnet", &host).expect("dotnet plan");
+            assert!(
+                dcmd.contains(pm) && dcmd.contains(dotnet_pkg),
+                "{pm}: {dcmd}"
+            );
+            assert!(delev);
+        }
+
+        let mac = HostEnvInfo {
+            os: "macos".into(),
+            arch: "aarch64".into(),
+            distro: "macos".into(),
+            package_manager: Some("brew".into()),
+            escalation_tool: None,
+            init_manager: Some("launchctl".into()),
+        };
+        assert_eq!(
+            build_system_install_plan("rustc", &mac).unwrap().1,
+            "brew install rust"
+        );
+        assert_eq!(
+            build_system_install_plan("python3", &mac).unwrap().1,
+            "brew install python"
+        );
+        assert_eq!(
+            build_system_install_plan("python", &mac).unwrap().1,
+            "brew install python"
+        );
+        assert_eq!(
+            build_system_install_plan("dotnet", &mac).unwrap().1,
+            "brew install --cask dotnet-sdk"
+        );
+
+        let win_pms = [
+            (
+                "winget",
+                "Rustlang.Rustup",
+                "Python.Python.3.12",
+                "Microsoft.DotNet.SDK.8",
+                true,
+            ),
+            ("choco", "rustup.install", "python3", "dotnet-sdk", true),
+            ("scoop", "rustup", "python", "dotnet-sdk", false),
+        ];
+        for (pm, rustc_pkg, py_pkg, dotnet_pkg, expected_elev) in win_pms {
+            let win = HostEnvInfo {
+                os: "windows".into(),
+                arch: "x86_64".into(),
+                distro: "windows".into(),
+                package_manager: Some(pm.into()),
+                escalation_tool: Some("uac".into()),
+                init_manager: Some("sc".into()),
+            };
+            let (_, rcmd, relev) = build_system_install_plan("rustc", &win).expect("win rustc");
+            assert!(
+                rcmd.contains(pm) && rcmd.contains(rustc_pkg),
+                "{pm}: {rcmd}"
+            );
+            assert_eq!(relev, expected_elev);
+            for py_bin in ["python3", "python"] {
+                let (_, pcmd, pelev) = build_system_install_plan(py_bin, &win).expect("win python");
+                assert!(pcmd.contains(pm) && pcmd.contains(py_pkg), "{pm}: {pcmd}");
+                assert_eq!(pelev, expected_elev);
+            }
+            let (_, dcmd, delev) = build_system_install_plan("dotnet", &win).expect("win dotnet");
+            assert!(
+                dcmd.contains(pm) && dcmd.contains(dotnet_pkg),
+                "{pm}: {dcmd}"
+            );
+            assert_eq!(delev, expected_elev);
+        }
     }
 }

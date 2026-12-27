@@ -9,7 +9,7 @@ use axum::response::Html;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use repoforge_adapters::brief::{generate_repo_brief, RepoBrief};
-use repoforge_adapters::execute_manifest;
+use repoforge_adapters::execute_manifest_with_active;
 use repoforge_adapters::provisioner::{
     probe_manifest_dependencies, provision_dependency, DependencyStatus, ManifestDependencyProbe,
     ProvisionResult,
@@ -188,15 +188,28 @@ pub struct CloneResponse {
 
 pub fn load_manifests_from_dir(dir: &Path) -> Vec<LoadedManifest> {
     let mut loaded = Vec::new();
+    let key_path = {
+        let local = dir.join("signing-key.pub");
+        if local.is_file() {
+            Some(local)
+        } else {
+            dir.parent()
+                .map(|p| p.join("signing-key.pub"))
+                .filter(|p| p.is_file())
+        }
+    };
+    let Some(key_path) = key_path else {
+        return loaded;
+    };
+    let Ok(hex_str) = fs::read_to_string(&key_path) else {
+        return loaded;
+    };
+    let Ok(vk) = repoforge_core::manifest::parse_verifying_key_hex(&hex_str) else {
+        return loaded;
+    };
     let Ok(entries) = fs::read_dir(dir) else {
         return loaded;
     };
-    let verifying_key = dir
-        .parent()
-        .map(|p| p.join("signing-key.pub"))
-        .filter(|p| p.is_file())
-        .and_then(|p| fs::read_to_string(p).ok())
-        .and_then(|hex_str| repoforge_core::manifest::parse_verifying_key_hex(&hex_str).ok());
 
     let mut paths: Vec<PathBuf> = entries
         .filter_map(|e| e.ok().map(|x| x.path()))
@@ -205,39 +218,30 @@ pub fn load_manifests_from_dir(dir: &Path) -> Vec<LoadedManifest> {
     paths.sort();
 
     for path in paths {
-        if let Ok(raw_bytes) = fs::read(&path) {
-            if let Some(ref vk) = verifying_key {
-                let sig_path = path.with_extension("toml.sig");
-                let sig_path_alt = path.with_extension("sig");
-                let sig_file = if sig_path.is_file() {
-                    Some(sig_path)
-                } else if sig_path_alt.is_file() {
-                    Some(sig_path_alt)
-                } else {
-                    None
-                };
-                if let Some(sf) = sig_file {
-                    let Ok(sig_hex) = fs::read_to_string(&sf) else {
-                        continue;
-                    };
-                    if repoforge_core::manifest::verify_manifest_bytes(vk, &raw_bytes, &sig_hex)
-                        .is_err()
-                    {
-                        continue;
-                    }
-                }
-            }
-            if let Ok(text) = String::from_utf8(raw_bytes.clone()) {
-                if let Ok(manifest) = RepoManifest::parse_and_validate(&text) {
-                    let disclosure = manifest.preflight_disclosure(&raw_bytes);
-                    loaded.push(LoadedManifest {
-                        manifest,
-                        raw_bytes,
-                        disclosure,
-                    });
-                }
-            }
+        let Some(sig_file) = repoforge_core::manifest::resolve_detached_sig_path(&path) else {
+            continue;
+        };
+        let Ok(raw_bytes) = fs::read(&path) else {
+            continue;
+        };
+        let Ok(sig_hex) = fs::read_to_string(&sig_file) else {
+            continue;
+        };
+        if repoforge_core::manifest::verify_manifest_bytes(&vk, &raw_bytes, &sig_hex).is_err() {
+            continue;
         }
+        let Ok(text) = String::from_utf8(raw_bytes.clone()) else {
+            continue;
+        };
+        let Ok(manifest) = RepoManifest::parse_and_validate(&text) else {
+            continue;
+        };
+        let disclosure = manifest.preflight_disclosure(&raw_bytes);
+        loaded.push(LoadedManifest {
+            manifest,
+            raw_bytes,
+            disclosure,
+        });
     }
     loaded
 }
@@ -299,6 +303,10 @@ impl UiState {
         }
     }
 
+    async fn active_session_ids(&self) -> BTreeSet<String> {
+        self.sessions.lock().await.keys().cloned().collect()
+    }
+
     /// Gracefully tear down all live interactive sandbox sessions, egress proxies, and tracked PIDs.
     pub async fn shutdown_all_sessions(&self) -> usize {
         let sessions: Vec<LiveTrySession> = {
@@ -344,6 +352,7 @@ pub fn build_router(state: UiState) -> Router {
         .route("/api/try/stop", post(post_try_stop))
         .route("/api/gc", post(post_gc))
         .route("/api/debug/events", get(list_debug_events))
+        .layer(axum::extract::DefaultBodyLimit::max(256 * 1024))
         .layer(axum::middleware::from_fn(localhost_security_middleware))
         .with_state(state)
 }
@@ -675,11 +684,13 @@ async fn post_verify(
     };
 
     let started = std::time::Instant::now();
-    let card = execute_manifest(
+    let active = state.active_session_ids().await;
+    let card = execute_manifest_with_active(
         &entry.manifest,
         &entry.raw_bytes,
         &state.state_dir,
         HostOs::current(),
+        &active,
     )
     .await;
     state.record_debug(
@@ -727,22 +738,29 @@ async fn post_try_start(
     };
 
     let started = std::time::Instant::now();
-    let session =
-        match LiveTrySession::start(&entry.manifest, &state.state_dir, HostOs::current()).await {
-            Ok(s) => s,
-            Err(e) => {
-                state.record_debug(
-                    "POST /api/try/start",
-                    None,
-                    false,
-                    StatusCode::BAD_REQUEST,
-                    started.elapsed().as_millis() as u64,
-                    None,
-                    format!("{} -> {}", req.manifest_id, e),
-                );
-                return Err((StatusCode::BAD_REQUEST, e));
-            }
-        };
+    let active = state.active_session_ids().await;
+    let session = match LiveTrySession::start_with_active(
+        &entry.manifest,
+        &state.state_dir,
+        HostOs::current(),
+        &active,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(e) => {
+            state.record_debug(
+                "POST /api/try/start",
+                None,
+                false,
+                StatusCode::BAD_REQUEST,
+                started.elapsed().as_millis() as u64,
+                None,
+                format!("{} -> {}", req.manifest_id, e),
+            );
+            return Err((StatusCode::BAD_REQUEST, e));
+        }
+    };
     let info = session.info.clone();
     state.record_debug(
         "POST /api/try/start",
@@ -1095,7 +1113,8 @@ async fn post_try_stop(
 
 async fn post_gc(State(state): State<UiState>) -> Result<Json<GcReport>, (StatusCode, String)> {
     let started = std::time::Instant::now();
-    match SandboxRun::gc_orphans(&state.state_dir) {
+    let active = state.active_session_ids().await;
+    match SandboxRun::gc_orphans_excluding(&state.state_dir, &active) {
         Ok(rep) => {
             state.record_debug(
                 "POST /api/gc",
@@ -1105,8 +1124,11 @@ async fn post_gc(State(state): State<UiState>) -> Result<Json<GcReport>, (Status
                 started.elapsed().as_millis() as u64,
                 Some(0),
                 format!(
-                    "journals={} pids={} dirs={}",
-                    rep.journals_swept, rep.pids_terminated, rep.dirs_removed
+                    "journals={} pids={} containers={} dirs={}",
+                    rep.journals_swept,
+                    rep.pids_terminated,
+                    rep.containers_removed,
+                    rep.dirs_removed
                 ),
             );
             Ok(Json(rep))
@@ -1136,6 +1158,9 @@ fn resolve_clone_destination(
     let raw = requested.map(str::trim).filter(|s| !s.is_empty());
     let path = match raw {
         Some(r) => {
+            if r.contains('\0') {
+                return Err("Clone destination must not contain NUL bytes".to_string());
+            }
             if let Some(rest) = r.strip_prefix("~/").or_else(|| r.strip_prefix("~\\")) {
                 let h =
                     home.ok_or_else(|| "Cannot expand '~': HOME/USERPROFILE not set".to_string())?;
@@ -1157,6 +1182,17 @@ fn resolve_clone_destination(
             base.join("repoforge-clones").join(repo_name)
         }
     };
+    if path.as_os_str().to_string_lossy().contains('\0') {
+        return Err("Clone destination must not contain NUL bytes".to_string());
+    }
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(
+            "Clone destination must not contain '..' parent directory components".to_string(),
+        );
+    }
     Ok(path)
 }
 
@@ -2041,5 +2077,158 @@ os_matrix = ["linux", "macos", "windows"]
         assert_eq!(cleaned, 1);
         assert!(state.sessions.lock().await.is_empty());
         assert!(!work_dir.exists());
+    }
+
+    #[test]
+    fn load_manifests_from_dir_fails_closed_and_loads_curated_registry() {
+        let seed = [7u8; 32];
+        let manifest_toml = r#"
+schema_version = "1.0"
+id = "demo/signed-ui"
+name = "signed-ui"
+category = "test"
+subcategory = "reference_only"
+episode = "2026-07-10"
+repo_url = "https://github.com/demo/signed-ui"
+commit_sha = "1111111111111111111111111111111111111111"
+adapter = "reference_only"
+os_matrix = ["linux", "macos", "windows"]
+"#;
+        let (pubkey_hex, sig_hex) =
+            repoforge_core::manifest::sign_manifest_with_seed(seed, manifest_toml.as_bytes());
+
+        // Missing signing-key.pub fails closed even when .toml and .toml.sig exist.
+        let tmp_no_key = tempdir().unwrap();
+        let dir_no_key = tmp_no_key.path().join("manifests");
+        fs::create_dir_all(&dir_no_key).unwrap();
+        fs::write(dir_no_key.join("signed.toml"), manifest_toml).unwrap();
+        fs::write(dir_no_key.join("signed.toml.sig"), &sig_hex).unwrap();
+        assert!(load_manifests_from_dir(&dir_no_key).is_empty());
+
+        // Valid key in parent dir loads signed manifest and rejects unsigned and tampered entries.
+        let tmp = tempdir().unwrap();
+        let dir = tmp.path().join("manifests");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(tmp.path().join("signing-key.pub"), &pubkey_hex).unwrap();
+
+        fs::write(dir.join("valid.toml"), manifest_toml).unwrap();
+        fs::write(dir.join("valid.toml.sig"), &sig_hex).unwrap();
+
+        let unsigned_toml = manifest_toml.replace("demo/signed-ui", "demo/unsigned-ui");
+        fs::write(dir.join("unsigned.toml"), unsigned_toml).unwrap();
+
+        let tampered_toml = manifest_toml.replace("demo/signed-ui", "demo/tampered-ui");
+        fs::write(dir.join("tampered.toml"), tampered_toml).unwrap();
+        fs::write(dir.join("tampered.toml.sig"), &sig_hex).unwrap();
+
+        let loaded = load_manifests_from_dir(&dir);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].manifest.id, "demo/signed-ui");
+
+        // Invalid key inside dir itself fails closed rather than falling back to parent key.
+        fs::write(dir.join("signing-key.pub"), "not-valid-ed25519-hex").unwrap();
+        assert!(load_manifests_from_dir(&dir).is_empty());
+
+        // All 23 curated registry manifests verify and load cleanly.
+        let registry_dir =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../registry/manifests");
+        let curated = load_manifests_from_dir(&registry_dir);
+        assert_eq!(curated.len(), 23);
+    }
+
+    #[tokio::test]
+    async fn ui_post_gc_preserves_active_session_and_sweeps_orphan_journal() {
+        let tmp = tempdir().unwrap();
+        let state_dir = tmp.path().join("state");
+        let raw_toml = r#"
+schema_version = "1.0"
+id = "demo/gc-keep-active"
+name = "gc-keep-active"
+category = "test"
+subcategory = "agent_skill"
+episode = "2026-07-10"
+repo_url = "https://github.com/demo/gc-keep-active"
+commit_sha = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+adapter = "agent_skill"
+os_matrix = ["linux", "macos", "windows"]
+"#;
+        let mut manifest = RepoManifest::parse_and_validate(raw_toml).unwrap();
+        manifest.provision_cmd = Some(if cfg!(windows) {
+            vec!["cmd".into(), "/C".into(), "echo alive > alive.txt".into()]
+        } else {
+            vec!["sh".into(), "-c".into(), "printf alive > alive.txt".into()]
+        });
+
+        let state = UiState::load(vec![], state_dir.clone());
+        let session = LiveTrySession::start(&manifest, &state_dir, HostOs::current())
+            .await
+            .expect("start active session");
+        let sid = session.info.session_id.clone();
+        let active_work_dir = session.info.work_dir.clone();
+        let active_journal = state_dir.join("journals").join(format!("{sid}.json"));
+        state.sessions.lock().await.insert(sid.clone(), session);
+        assert!(active_work_dir.exists());
+        assert!(active_journal.is_file());
+
+        let orphan_id = "orphan-run-001";
+        let orphan_root = state_dir.join("runs").join(orphan_id);
+        fs::create_dir_all(&orphan_root).unwrap();
+        fs::write(orphan_root.join("stale.txt"), "stale").unwrap();
+        let orphan_journal_path = state_dir.join("journals").join(format!("{orphan_id}.json"));
+        let orphan_journal = repoforge_core::sandbox::RunJournal {
+            run_id: orphan_id.to_string(),
+            manifest_id: "demo/orphan".to_string(),
+            sandbox_root: orphan_root.clone(),
+            pids: Vec::new(),
+            container_ids: Vec::new(),
+            started_at: chrono::Utc::now(),
+        };
+        fs::write(
+            &orphan_journal_path,
+            serde_json::to_vec_pretty(&orphan_journal).unwrap(),
+        )
+        .unwrap();
+
+        let app = build_router(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let gc_resp = http_exchange(
+            addr,
+            &format!(
+                "POST /api/gc HTTP/1.1\r\nHost: {addr}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        handle.abort();
+
+        assert!(gc_resp.contains("HTTP/1.1 200"), "gc 200: {gc_resp}");
+        let body = gc_resp.split("\r\n\r\n").nth(1).unwrap_or("");
+        let rep: GcReport = serde_json::from_str(body).expect("parse GcReport");
+        assert_eq!(rep.journals_swept, 1);
+        assert_eq!(rep.dirs_removed, 1);
+        assert!(!orphan_root.exists());
+        assert!(!orphan_journal_path.exists());
+        assert!(active_work_dir.exists());
+        assert!(active_journal.is_file());
+        assert!(state.sessions.lock().await.contains_key(&sid));
+
+        let cleaned = state.shutdown_all_sessions().await;
+        assert_eq!(cleaned, 1);
+        assert!(!active_work_dir.exists());
+    }
+
+    #[test]
+    fn resolve_clone_destination_rejects_parent_dir_and_nul() {
+        assert!(resolve_clone_destination("demo/repo", Some("../escape")).is_err());
+        assert!(resolve_clone_destination("demo/repo", Some("~/../escape")).is_err());
+        assert!(resolve_clone_destination("demo/repo", Some("/tmp/foo/../bar")).is_err());
+        assert!(resolve_clone_destination("demo/repo", Some("safe/path\0bad")).is_err());
+        assert!(resolve_clone_destination("demo/..", None).is_err());
+        assert!(resolve_clone_destination("demo/bad\0repo", None).is_err());
+        assert!(resolve_clone_destination("demo/repo", Some("/tmp/repoforge-safe-dest")).is_ok());
     }
 }

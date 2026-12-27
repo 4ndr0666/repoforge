@@ -1,8 +1,8 @@
+pub use repoforge_core::manifest::sha256_hex;
 use repoforge_core::manifest::{
     parse_verifying_key_hex, verify_manifest_bytes, ManifestError, RepoManifest,
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -21,12 +21,6 @@ pub struct VerifiedManifestReceipt {
     pub commit_sha: String,
     pub manifest_sha256: String,
     pub declared_egress_domains: Vec<String>,
-}
-
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    hex::encode(hasher.finalize())
 }
 
 /// Fail-closed Ed25519 signature + schema validation via `repoforge-core`,

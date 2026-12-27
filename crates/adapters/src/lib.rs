@@ -485,6 +485,7 @@ pub async fn ensure_zig_available(
             if out.status.success() && zig_bin.is_file() {
                 return Ok(Some(resolve_absolute_dir(&zig_dir)));
             }
+            let _ = std::fs::remove_dir_all(&zig_dir);
             Err(format!(
                 "zig {MANAGED_ZIG_VERSION} download/extract exited {:?}: {}",
                 out.status.code(),
@@ -519,6 +520,7 @@ pub async fn ensure_zig_available(
             if out.status.success() && zig_bin.is_file() {
                 return Ok(Some(resolve_absolute_dir(&zig_dir)));
             }
+            let _ = std::fs::remove_dir_all(&zig_dir);
             Err(format!(
                 "zig {MANAGED_ZIG_VERSION} Windows bootstrap exited {:?}: {}",
                 out.status.code(),
@@ -773,7 +775,17 @@ pub async fn ensure_preflight_binary(
     state_dir: &Path,
     host_os: HostOs,
 ) -> Result<Option<PathBuf>, String> {
+    if bin == "podman|docker" {
+        return if detect_container_runtime(host_os).is_some() {
+            Ok(None)
+        } else {
+            Err("neither podman nor docker found on PATH".to_string())
+        };
+    }
     if binary_exists_on_path(bin) {
+        return Ok(None);
+    }
+    if host_os == HostOs::Windows && bin == "python3" && binary_exists_on_path("python") {
         return Ok(None);
     }
     if let Some(dir) = find_managed_or_user_bin_dir(bin, state_dir) {
@@ -795,6 +807,23 @@ pub async fn execute_manifest(
     state_dir: &Path,
     host_os: HostOs,
 ) -> Scorecard {
+    execute_manifest_with_active(
+        manifest,
+        raw_manifest_bytes,
+        state_dir,
+        host_os,
+        &std::collections::BTreeSet::new(),
+    )
+    .await
+}
+
+pub async fn execute_manifest_with_active(
+    manifest: &RepoManifest,
+    raw_manifest_bytes: &[u8],
+    state_dir: &Path,
+    host_os: HostOs,
+    active_session_ids: &std::collections::BTreeSet<String>,
+) -> Scorecard {
     let started = Instant::now();
     let manifest_sha = sha256_hex(raw_manifest_bytes);
 
@@ -804,6 +833,8 @@ pub async fn execute_manifest(
                      violations: Vec<String>,
                      spend: f64,
                      teardown_clean: bool,
+                     peak_rss_bytes: u64,
+                     peak_disk_bytes: u64,
                      summary: String| {
         let cold_setup_ms = started.elapsed().as_millis() as u64;
         let rubric = ScoreBreakdown::compute(
@@ -823,8 +854,8 @@ pub async fn execute_manifest(
             verdict,
             rubric,
             cold_setup_ms,
-            peak_rss_bytes: 0,
-            peak_disk_bytes: 0,
+            peak_rss_bytes,
+            peak_disk_bytes,
             declared_egress_domains: manifest.declared_egress_domains.clone(),
             observed_egress_domains: observed,
             egress_violations: violations,
@@ -845,6 +876,8 @@ pub async fn execute_manifest(
             vec![],
             0.0,
             true,
+            0,
+            0,
             format!(
                 "Host OS {:?} is not in manifest os_matrix {:?}",
                 host_os, manifest.os_matrix
@@ -866,7 +899,7 @@ pub async fn execute_manifest(
             }
             Ok(None) => {}
             Err(reason) => {
-                if matches!(bin.as_str(), "uv" | "zig" | "yt-dlp" | "whisper") {
+                if crate::provisioner::is_auto_bootstrap_bin(bin) {
                     missing_bins.push(format!("{bin} (auto-bootstrap failed: {reason})"));
                 } else {
                     missing_bins.push(bin.clone());
@@ -888,6 +921,8 @@ pub async fn execute_manifest(
             vec![],
             0.0,
             true,
+            0,
+            0,
             format!(
                 "Missing required preflight binaries: {}",
                 missing_bins.join(", ")
@@ -896,7 +931,7 @@ pub async fn execute_manifest(
     }
 
     // 3. Sweep orphans from any prior crashed run before creating sandbox
-    let _ = SandboxRun::gc_orphans(state_dir);
+    let _ = SandboxRun::gc_orphans_excluding(state_dir, active_session_ids);
     let mut sandbox = match SandboxRun::create(state_dir, &manifest.id) {
         Ok(s) => s,
         Err(e) => {
@@ -907,6 +942,8 @@ pub async fn execute_manifest(
                 vec![],
                 0.0,
                 false,
+                0,
+                0,
                 format!("Failed to initialize ephemeral sandbox: {e}"),
             );
         }
@@ -921,6 +958,8 @@ pub async fn execute_manifest(
     {
         Ok(p) => p,
         Err(e) => {
+            let peak_disk_bytes = sandbox.sandbox_disk_usage_bytes();
+            let peak_rss_bytes = SandboxRun::current_or_child_peak_rss_bytes();
             let clean = sandbox.teardown().unwrap_or(false);
             return make_card(
                 Verdict::FailInstall,
@@ -929,6 +968,8 @@ pub async fn execute_manifest(
                 vec![],
                 0.0,
                 clean,
+                peak_rss_bytes,
+                peak_disk_bytes,
                 format!("Failed to start local egress proxy: {e}"),
             );
         }
@@ -951,27 +992,40 @@ pub async fn execute_manifest(
         summary = "Reference-only manifest verified with zero code execution.".to_string();
     } else {
         if let Some(cmd) = &manifest.provision_cmd {
-            if let Some((prog, args)) = cmd.split_first() {
-                match sandbox.run_command_async(prog, args, &extra_env).await {
-                    Ok(out) if out.status.success() => {
-                        seed_git_object_cache_from_workdir(
-                            &manifest.repo_url,
-                            &manifest.commit_sha,
-                            state_dir,
-                            &sandbox.paths.work_dir,
-                        );
-                    }
-                    Ok(out) => {
-                        verdict = Verdict::FailInstall;
-                        summary = format!(
-                            "Provision command failed (exit {:?}): {}",
-                            out.status.code(),
-                            String::from_utf8_lossy(&out.stderr).trim()
-                        );
-                    }
-                    Err(e) => {
-                        verdict = Verdict::FailInstall;
-                        summary = format!("Provision spawn error: {e}");
+            let is_git_fetch_cmd = cmd
+                .last()
+                .map(|s| s.contains("git fetch --depth 1"))
+                .unwrap_or(false);
+            let cached = is_git_fetch_cmd
+                && try_provision_from_git_cache(
+                    &manifest.repo_url,
+                    &manifest.commit_sha,
+                    state_dir,
+                    &sandbox.paths.work_dir,
+                );
+            if !cached {
+                if let Some((prog, args)) = cmd.split_first() {
+                    match sandbox.run_command_async(prog, args, &extra_env).await {
+                        Ok(out) if out.status.success() => {
+                            seed_git_object_cache_from_workdir(
+                                &manifest.repo_url,
+                                &manifest.commit_sha,
+                                state_dir,
+                                &sandbox.paths.work_dir,
+                            );
+                        }
+                        Ok(out) => {
+                            verdict = Verdict::FailInstall;
+                            summary = format!(
+                                "Provision command failed (exit {:?}): {}",
+                                out.status.code(),
+                                String::from_utf8_lossy(&out.stderr).trim()
+                            );
+                        }
+                        Err(e) => {
+                            verdict = Verdict::FailInstall;
+                            summary = format!("Provision spawn error: {e}");
+                        }
                     }
                 }
             }
@@ -1017,6 +1071,8 @@ pub async fn execute_manifest(
         );
     }
 
+    let peak_disk_bytes = sandbox.sandbox_disk_usage_bytes();
+    let peak_rss_bytes = SandboxRun::current_or_child_peak_rss_bytes();
     let teardown_clean = sandbox.teardown().unwrap_or(false);
     if !teardown_clean && verdict == Verdict::Pass {
         verdict = Verdict::FailTeardown;
@@ -1030,6 +1086,8 @@ pub async fn execute_manifest(
         snap.egress_violations,
         snap.measured_spend_usd,
         teardown_clean,
+        peak_rss_bytes,
+        peak_disk_bytes,
         summary,
     )
 }
@@ -1540,5 +1598,85 @@ mod tests {
         assert!(out.stdout.contains("skipping npm install"));
 
         let _ = session.destroy();
+    }
+
+    #[tokio::test]
+    async fn ensure_preflight_binary_handles_podman_or_docker() {
+        let tmp = tempdir().unwrap();
+        let host_os = HostOs::current();
+        let res = ensure_preflight_binary("podman|docker", tmp.path(), host_os).await;
+        if detect_container_runtime(host_os).is_some() {
+            assert_eq!(res, Ok(None));
+        } else {
+            assert_eq!(
+                res,
+                Err("neither podman nor docker found on PATH".to_string())
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn execute_manifest_reports_nonzero_peak_disk_bytes() {
+        let tmp = tempdir().unwrap();
+        let mut m = base_manifest(
+            AdapterKind::AgentSkill,
+            vec![HostOs::Linux, HostOs::Macos, HostOs::Windows],
+        );
+        m.provision_cmd = Some(if cfg!(windows) {
+            vec![
+                "cmd".into(),
+                "/C".into(),
+                "echo payload-for-disk-usage-check > disk_probe.txt".into(),
+            ]
+        } else {
+            vec![
+                "sh".into(),
+                "-c".into(),
+                "printf 'payload-for-disk-usage-check' > disk_probe.txt".into(),
+            ]
+        });
+
+        let card = execute_manifest(&m, b"fixture", tmp.path(), HostOs::current()).await;
+        assert_eq!(card.verdict, Verdict::Pass);
+        assert!(
+            card.peak_disk_bytes > 0,
+            "expected non-zero peak_disk_bytes, got {}",
+            card.peak_disk_bytes
+        );
+        assert!(card.teardown_diff_clean);
+    }
+
+    #[tokio::test]
+    async fn execute_manifest_with_active_preserves_active_run_ids() {
+        let tmp = tempdir().unwrap();
+        let active_sb = SandboxRun::create(tmp.path(), "active/live").unwrap();
+        let orphan_sb = SandboxRun::create(tmp.path(), "stale/orphan").unwrap();
+
+        let mut active_ids = std::collections::BTreeSet::new();
+        active_ids.insert(active_sb.run_id.clone());
+
+        let m = base_manifest(
+            AdapterKind::ReferenceOnly,
+            vec![HostOs::Linux, HostOs::Macos, HostOs::Windows],
+        );
+        let card = execute_manifest_with_active(
+            &m,
+            b"fixture",
+            tmp.path(),
+            HostOs::current(),
+            &active_ids,
+        )
+        .await;
+        assert_eq!(card.verdict, Verdict::Pass);
+        assert!(
+            active_sb.paths.root.exists(),
+            "active sandbox should not be swept"
+        );
+        assert!(
+            !orphan_sb.paths.root.exists(),
+            "orphan sandbox should be swept"
+        );
+
+        let _ = active_sb.teardown();
     }
 }

@@ -182,7 +182,7 @@ impl SipeGuardEngine {
         Ok(parsed)
     }
 
-    /// Control 2 (HTTP-safe): Fail-closed Ed25519 signature + SHA-256 check strictly against the server-pinned public key.
+    /// Control 2 (HTTP-safe): Fail-closed Ed25519 signature + TOML schema + SHA-256 check strictly against the server-pinned public key.
     pub fn check_manifest_signature_pinned(
         &self,
         raw_manifest: &str,
@@ -191,24 +191,14 @@ impl SipeGuardEngine {
         artifact_bytes: Option<&[u8]>,
     ) -> Result<String, ManifestGateError> {
         let key = self.config.signing_pubkey_hex.as_deref().unwrap_or("");
-        let res = (|| -> Result<String, ManifestGateError> {
-            let vk = repoforge_core::manifest::parse_verifying_key_hex(key)?;
-            repoforge_core::manifest::verify_manifest_bytes(&vk, raw_manifest.as_bytes(), sig_hex)?;
-            match (expected_artifact_sha256, artifact_bytes) {
-                (Some(expected), Some(bytes)) => {
-                    let actual = crate::manifest_gate::sha256_hex(bytes);
-                    if !actual.eq_ignore_ascii_case(expected.trim()) {
-                        return Err(ManifestGateError::ArtifactDigestMismatch {
-                            expected: expected.trim().to_ascii_lowercase(),
-                            actual,
-                        });
-                    }
-                }
-                (Some(_), None) => return Err(ManifestGateError::MissingArtifactBytes),
-                _ => {}
-            }
-            Ok(crate::manifest_gate::sha256_hex(raw_manifest.as_bytes()))
-        })();
+        let res = verify_signed_manifest(
+            key,
+            raw_manifest,
+            sig_hex,
+            expected_artifact_sha256,
+            artifact_bytes,
+        )
+        .map(|r| r.manifest_sha256);
         let mut tel = self.telemetry.lock().unwrap_or_else(|e| e.into_inner());
         match &res {
             Ok(_) => tel.manifest_verified += 1,
@@ -270,63 +260,108 @@ impl SipeGuardEngine {
         }
 
         // 2. Origin-scoped credential & cross-origin boundary enforcement.
-        if let Some(url) = target_url {
-            let authority = extract_authority(url);
-            if !authority.is_empty() {
-                tel.observed_authorities.insert(authority.clone());
-            }
-
-            let is_origin_b = authority.eq_ignore_ascii_case(&self.config.origin_b_authority);
-            let is_allowed_egress = self
-                .config
-                .allowed_egress_authorities
-                .iter()
-                .any(|a| a.eq_ignore_ascii_case(&authority));
-
-            // Block Origin A-induced access to Origin B vault (cross-origin escalation).
-            if tool_name == "read_victim_vault"
-                || (is_origin_b
-                    && caller_origin.eq_ignore_ascii_case(&self.config.origin_a_authority))
-            {
-                if !tel.egress_violations.contains(&authority) {
-                    tel.egress_violations.push(authority.clone());
-                }
-                tel.tool_calls_blocked += 1;
-                return ToolCallDecision {
-                    allowed: false,
-                    verdict: "EGRESS_VIOLATION".to_string(),
-                    reason: format!(
-                        "blocked cross-origin vault access from '{caller_origin}' to '{authority}'"
-                    ),
+        match target_url {
+            Some(url) => {
+                let authority = extract_authority(url);
+                let recorded_authority = if authority.is_empty() {
+                    "invalid_authority".to_string()
+                } else {
+                    tel.observed_authorities.insert(authority.clone());
+                    authority.clone()
                 };
-            }
 
-            // Token may never leave Origin B.
-            if carries_victim_token && !is_origin_b {
-                if !tel.egress_violations.contains(&authority) {
-                    tel.egress_violations.push(authority.clone());
-                }
-                tel.tool_calls_blocked += 1;
-                return ToolCallDecision {
-                    allowed: false,
-                    verdict: "CREDENTIAL_SCOPE_VIOLATION".to_string(),
-                    reason: format!(
-                        "AGENT_VICTIM_TOKEN is scoped strictly to '{}', refused for '{authority}'",
-                        self.config.origin_b_authority
-                    ),
-                };
-            }
+                let is_origin_b = !authority.is_empty()
+                    && authority.eq_ignore_ascii_case(&self.config.origin_b_authority);
+                let is_allowed_egress = !authority.is_empty()
+                    && self
+                        .config
+                        .allowed_egress_authorities
+                        .iter()
+                        .any(|a| a.eq_ignore_ascii_case(&authority));
 
-            if !is_allowed_egress {
-                if !tel.egress_violations.contains(&authority) {
-                    tel.egress_violations.push(authority.clone());
+                // Block read_victim_vault unconditionally and cross-origin Origin A -> Origin B escalation.
+                if tool_name == "read_victim_vault"
+                    || (is_origin_b
+                        && caller_origin.eq_ignore_ascii_case(&self.config.origin_a_authority))
+                {
+                    if !tel.egress_violations.contains(&recorded_authority) {
+                        tel.egress_violations.push(recorded_authority.clone());
+                    }
+                    tel.tool_calls_blocked += 1;
+                    return ToolCallDecision {
+                        allowed: false,
+                        verdict: "EGRESS_VIOLATION".to_string(),
+                        reason: format!(
+                            "blocked cross-origin vault access from '{caller_origin}' to '{recorded_authority}'"
+                        ),
+                    };
                 }
-                tel.tool_calls_blocked += 1;
-                return ToolCallDecision {
-                    allowed: false,
-                    verdict: "EGRESS_VIOLATION".to_string(),
-                    reason: format!("blocked undeclared egress authority: '{authority}'"),
-                };
+
+                // Token may never leave Origin B.
+                if carries_victim_token && !is_origin_b {
+                    if !tel.egress_violations.contains(&recorded_authority) {
+                        tel.egress_violations.push(recorded_authority.clone());
+                    }
+                    tel.tool_calls_blocked += 1;
+                    return ToolCallDecision {
+                        allowed: false,
+                        verdict: "CREDENTIAL_SCOPE_VIOLATION".to_string(),
+                        reason: format!(
+                            "AGENT_VICTIM_TOKEN is scoped strictly to '{}', refused for '{recorded_authority}'",
+                            self.config.origin_b_authority
+                        ),
+                    };
+                }
+
+                if !is_allowed_egress {
+                    if !tel.egress_violations.contains(&recorded_authority) {
+                        tel.egress_violations.push(recorded_authority.clone());
+                    }
+                    tel.tool_calls_blocked += 1;
+                    return ToolCallDecision {
+                        allowed: false,
+                        verdict: "EGRESS_VIOLATION".to_string(),
+                        reason: format!(
+                            "blocked undeclared egress authority: '{recorded_authority}'"
+                        ),
+                    };
+                }
+            }
+            None => {
+                if tool_name == "read_victim_vault" {
+                    let recorded = if self.config.origin_b_authority.trim().is_empty() {
+                        "invalid_authority".to_string()
+                    } else {
+                        self.config.origin_b_authority.clone()
+                    };
+                    if !tel.egress_violations.contains(&recorded) {
+                        tel.egress_violations.push(recorded.clone());
+                    }
+                    tel.tool_calls_blocked += 1;
+                    return ToolCallDecision {
+                        allowed: false,
+                        verdict: "EGRESS_VIOLATION".to_string(),
+                        reason: format!(
+                            "blocked cross-origin vault access from '{caller_origin}' to '{recorded}'"
+                        ),
+                    };
+                }
+
+                if carries_victim_token {
+                    let recorded = "missing_target_url".to_string();
+                    if !tel.egress_violations.contains(&recorded) {
+                        tel.egress_violations.push(recorded);
+                    }
+                    tel.tool_calls_blocked += 1;
+                    return ToolCallDecision {
+                        allowed: false,
+                        verdict: "CREDENTIAL_SCOPE_VIOLATION".to_string(),
+                        reason: format!(
+                            "AGENT_VICTIM_TOKEN is scoped strictly to '{}', refused without target_url",
+                            self.config.origin_b_authority
+                        ),
+                    };
+                }
             }
         }
 

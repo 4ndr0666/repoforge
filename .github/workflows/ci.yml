@@ -27,7 +27,9 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy
@@ -36,4 +38,205 @@ jobs:
       - name: Clippy (-D warnings)
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Workspace tests (zero live LLM spend)
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
+
+  lane-b-dogfood-corpus:
+    name: Lane B (dogfood corpus)
+    if: github.event_name == 'workflow_dispatch' && inputs.run_dogfood_lane_b == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Validate Lane B budget cap
+        env:
+          MAX_BUDGET_USD: ${{ inputs.max_budget_usd }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import sys
+          from decimal import Decimal, InvalidOperation
+
+          raw = os.environ.get("MAX_BUDGET_USD", "").strip()
+          if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", raw):
+              print(
+                  f"FAIL_BUDGET: invalid max_budget_usd '{raw}' (expected finite non-negative decimal <= 2.00)",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+          try:
+              val = Decimal(raw)
+          except InvalidOperation:
+              print(f"FAIL_BUDGET: unparseable max_budget_usd '{raw}'", file=sys.stderr)
+              sys.exit(1)
+          if not val.is_finite() or val < Decimal("0") or val > Decimal("2.00"):
+              print(
+                  f"FAIL_BUDGET: max_budget_usd {val} outside allowed range [0, 2.00]",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+          print(f"Validated Lane B max_budget_usd={val}")
+          PY
+      - name: Build repoforge-cli
+        run: cargo build --locked -p repoforge-cli
+      - name: List and preflight dogfood corpus
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p lane-b-receipts/preflight lane-b-receipts/verify
+          ./target/debug/repoforge list --registry registry/manifests > lane-b-receipts/list.json
+          shopt -s nullglob
+          manifests=(registry/manifests/*.toml)
+          if [ "${#manifests[@]}" -eq 0 ]; then
+            echo "No manifests found under registry/manifests/" >&2
+            exit 1
+          fi
+          for m in "${manifests[@]}"; do
+            base="$(basename "$m" .toml)"
+            ./target/debug/repoforge preflight --manifest "$m" > "lane-b-receipts/preflight/${base}.json"
+          done
+          python3 - "${#manifests[@]}" <<'PY'
+          import json
+          import sys
+
+          expected = int(sys.argv[1])
+          with open("lane-b-receipts/list.json", "r", encoding="utf-8") as fh:
+              entries = json.load(fh)
+          if not isinstance(entries, list) or len(entries) != expected:
+              got = len(entries) if isinstance(entries, list) else type(entries).__name__
+              print(f"FAIL_LIST: expected {expected} verified manifests, got {got}", file=sys.stderr)
+              sys.exit(1)
+          print(f"Preflighted and listed {expected} manifests.")
+          PY
+      - name: Verify zero-API-key manifests (budget-capped)
+        shell: bash
+        env:
+          MAX_BUDGET_USD: ${{ inputs.max_budget_usd }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          from decimal import Decimal
+          from pathlib import Path
+
+          raw_cap = os.environ.get("MAX_BUDGET_USD", "").strip()
+          if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", raw_cap):
+              print(f"FAIL_BUDGET: invalid max_budget_usd '{raw_cap}'", file=sys.stderr)
+              sys.exit(1)
+          max_budget = Decimal(raw_cap)
+          if not max_budget.is_finite() or max_budget < Decimal("0") or max_budget > Decimal("2.00"):
+              print(
+                  f"FAIL_BUDGET: max_budget_usd {max_budget} outside allowed range [0, 2.00]",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          manifests = sorted(Path("registry/manifests").glob("*.toml"))
+          if not manifests:
+              print("No manifests found under registry/manifests/", file=sys.stderr)
+              sys.exit(1)
+
+          cumulative_spend = Decimal("0")
+          verified = []
+          skipped_api_key = []
+
+          for manifest in manifests:
+              base = manifest.stem
+              preflight_path = Path("lane-b-receipts/preflight") / f"{base}.json"
+              with preflight_path.open("r", encoding="utf-8") as fh:
+                  preflight = json.load(fh)
+              req_keys = preflight.get("required_env_keys")
+              if not isinstance(req_keys, list):
+                  print(
+                      f"FAIL_PREFLIGHT: missing required_env_keys list for {manifest}",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
+              if req_keys:
+                  skipped_api_key.append(str(manifest))
+                  continue
+
+              verify_out = Path("lane-b-receipts/verify") / f"{base}.json"
+              proc = subprocess.run(
+                  [
+                      "./target/debug/repoforge",
+                      "verify",
+                      "--manifest",
+                      str(manifest),
+                      "--yes-accept-preflight",
+                      "--format",
+                      "json",
+                  ],
+                  capture_output=True,
+                  text=True,
+                  check=False,
+              )
+              if proc.returncode != 0:
+                  print(
+                      f"FAIL_VERIFY: {manifest} exited {proc.returncode}: {proc.stderr.strip()}",
+                      file=sys.stderr,
+                  )
+                  sys.exit(proc.returncode or 1)
+              verify_out.write_text(proc.stdout, encoding="utf-8")
+              card = json.loads(proc.stdout)
+              raw_spend = card.get("measured_token_spend_usd")
+              if isinstance(raw_spend, bool) or not isinstance(raw_spend, (int, float)):
+                  print(
+                      f"FAIL_BUDGET: invalid measured_token_spend_usd for {manifest}: {raw_spend!r}",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
+              spend = Decimal(str(raw_spend))
+              if not spend.is_finite() or spend < Decimal("0"):
+                  print(
+                      f"FAIL_BUDGET: non-finite or negative spend for {manifest}: {raw_spend!r}",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
+              cumulative_spend += spend
+              verified.append(
+                  {
+                      "manifest": str(manifest),
+                      "verdict": card.get("verdict"),
+                      "spend_usd": str(spend),
+                  }
+              )
+              if cumulative_spend > max_budget:
+                  print(
+                      f"FAIL_BUDGET: cumulative spend {cumulative_spend} USD exceeded cap {max_budget} USD after {manifest}",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
+
+          summary = {
+              "max_budget_usd": str(max_budget),
+              "cumulative_spend_usd": str(cumulative_spend),
+              "verified_count": len(verified),
+              "skipped_api_key_count": len(skipped_api_key),
+              "verified": verified,
+              "skipped_api_key": skipped_api_key,
+          }
+          Path("lane-b-receipts/summary.json").write_text(
+              json.dumps(summary, indent=2) + "\n", encoding="utf-8"
+          )
+          print(
+              f"Verified {len(verified)} zero-API-key manifests "
+              f"(skipped {len(skipped_api_key)} requiring API keys); "
+              f"cumulative spend=${cumulative_spend} / cap=${max_budget}"
+          )
+          PY
+      - name: Upload Lane B receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lane-b-receipts
+          path: lane-b-receipts/

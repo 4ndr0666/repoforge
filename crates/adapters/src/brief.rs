@@ -302,18 +302,54 @@ pub fn extract_local_brief(manifest: &RepoManifest, work_dir: &Path) -> RepoBrie
     }
 }
 
+fn validate_llm_url(url: &str) -> bool {
+    if url.is_empty() || url.starts_with('-') {
+        return false;
+    }
+    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let Some(rest) = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    !authority.is_empty()
+}
+
+fn escape_curl_config_value(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+fn extract_llm_brief_content(resp: &serde_json::Value) -> Option<String> {
+    for ptr in ["/choices/0/message/content", "/message/content"] {
+        if let Some(raw) = resp.pointer(ptr).and_then(|v| v.as_str()) {
+            let cleaned = raw.trim().replace(['\r', '\n'], " ");
+            if cleaned.len() >= 12 {
+                return Some(cleaned);
+            }
+        }
+    }
+    None
+}
+
 /// Runs deterministic local extraction first, and if `REPOFORGE_LLM_URL` is
 /// explicitly configured in the host environment (e.g. local Ollama or an
 /// OpenAI-compatible `/v1/chat/completions` endpoint), asks it to refine the
 /// brief with a hard 12-second timeout. Always fails safely back to the
 /// deterministic local brief when unconfigured or unreachable.
 pub async fn generate_repo_brief(manifest: &RepoManifest, work_dir: &Path) -> RepoBrief {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+
     let mut brief = extract_local_brief(manifest, work_dir);
     let Ok(llm_url) = std::env::var("REPOFORGE_LLM_URL") else {
         return brief;
     };
     let llm_url = llm_url.trim().to_string();
-    if llm_url.is_empty() {
+    if !validate_llm_url(&llm_url) {
         return brief;
     }
 
@@ -339,35 +375,56 @@ pub async fn generate_repo_brief(manifest: &RepoManifest, work_dir: &Path) -> Re
         ]
     });
 
+    let mut config = format!(
+        "request = \"POST\"\nurl = \"{}\"\nheader = \"Content-Type: application/json\"\ndata = \"{}\"\n",
+        escape_curl_config_value(&llm_url),
+        escape_curl_config_value(&context_payload.to_string()),
+    );
+    if let Some(key) = api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty() && !k.chars().any(|c| c.is_control()))
+    {
+        config.push_str(&format!(
+            "header = \"Authorization: Bearer {}\"\n",
+            escape_curl_config_value(key)
+        ));
+    }
+
     let mut cmd = tokio::process::Command::new("curl");
     cmd.arg("-sS")
         .arg("--max-time")
         .arg("12")
-        .arg("-H")
-        .arg("Content-Type: application/json")
-        .arg("-X")
-        .arg("POST")
-        .arg(&llm_url)
-        .arg("-d")
-        .arg(context_payload.to_string());
-    if let Some(key) = api_key.as_deref().filter(|k| !k.trim().is_empty()) {
-        cmd.arg("-H").arg(format!("Authorization: Bearer {}", key));
-    }
+        .arg("--proto")
+        .arg("=http,https")
+        .arg("--config")
+        .arg("-")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
 
-    let output = tokio::time::timeout(Duration::from_secs(13), cmd.output()).await;
-    if let Ok(Ok(out)) = output {
+    let run_curl = async {
+        let mut child = cmd.spawn().ok()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let write_res = stdin.write_all(config.as_bytes()).await;
+            drop(stdin);
+            if write_res.is_err() {
+                let _ = child.kill().await;
+                return None;
+            }
+        }
+        child.wait_with_output().await.ok()
+    };
+
+    let output = tokio::time::timeout(Duration::from_secs(13), run_curl).await;
+    if let Ok(Some(out)) = output {
         if out.status.success() {
             if let Ok(resp) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
-                if let Some(content) = resp
-                    .pointer("/choices/0/message/content")
-                    .and_then(|v| v.as_str())
-                {
-                    let cleaned = content.trim().replace('\n', " ");
-                    if cleaned.len() >= 12 {
-                        brief.summary = truncate_chars(&cleaned, 220);
-                        brief.ai_assisted = true;
-                        brief.ai_provider = Some(model);
-                    }
+                if let Some(cleaned) = extract_llm_brief_content(&resp) {
+                    brief.summary = truncate_chars(&cleaned, 220);
+                    brief.ai_assisted = true;
+                    brief.ai_provider = Some(model);
                 }
             }
         }
@@ -544,5 +601,59 @@ os_matrix = ["linux", "macos", "windows"]
             .suggested_commands
             .iter()
             .any(|c| c == "go build ./..."));
+    }
+
+    #[test]
+    fn validate_llm_url_allows_http_and_blocks_ssrf_and_flag_injection() {
+        assert!(validate_llm_url("http://127.0.0.1:11434/api/chat"));
+        assert!(validate_llm_url(
+            "https://api.openai.com/v1/chat/completions"
+        ));
+        assert!(validate_llm_url("http://[::1]:11434/v1/chat/completions"));
+
+        assert!(!validate_llm_url(""));
+        assert!(!validate_llm_url("file:///etc/passwd"));
+        assert!(!validate_llm_url("ftp://example.com/model"));
+        assert!(!validate_llm_url("-X"));
+        assert!(!validate_llm_url("--config=/etc/passwd"));
+        assert!(!validate_llm_url("http://127.0.0.1:11434/api chat"));
+        assert!(!validate_llm_url(
+            "http://127.0.0.1:11434/api\nX-Injected: 1"
+        ));
+        assert!(!validate_llm_url("http://127.0.0.1:11434/api\r\n"));
+        assert!(!validate_llm_url("http://"));
+        assert!(!validate_llm_url("https:///no-host"));
+    }
+
+    #[test]
+    fn escape_curl_config_value_escapes_backslashes_and_quotes() {
+        assert_eq!(escape_curl_config_value(r#"a"b\c\"d"#), r#"a\"b\\c\\\"d"#);
+    }
+
+    #[test]
+    fn extract_llm_brief_content_supports_openai_and_ollama_responses() {
+        let openai = serde_json::json!({
+            "choices": [{ "message": { "content": "  Fast local\nCLI proxy router.  " } }]
+        });
+        assert_eq!(
+            extract_llm_brief_content(&openai).as_deref(),
+            Some("Fast local CLI proxy router.")
+        );
+
+        let ollama = serde_json::json!({
+            "message": { "role": "assistant", "content": "Compact Rust sandbox runner.\r\n" }
+        });
+        assert_eq!(
+            extract_llm_brief_content(&ollama).as_deref(),
+            Some("Compact Rust sandbox runner.")
+        );
+
+        let too_short = serde_json::json!({
+            "message": { "content": "Too short" }
+        });
+        assert_eq!(extract_llm_brief_content(&too_short), None);
+
+        let missing = serde_json::json!({ "ok": true });
+        assert_eq!(extract_llm_brief_content(&missing), None);
     }
 }
