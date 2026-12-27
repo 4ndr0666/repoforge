@@ -151,7 +151,7 @@ pub struct SessionIdRequest {
     pub session_id: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct BriefRequest {
     pub manifest_id: String,
     #[serde(default)]
@@ -162,7 +162,18 @@ pub struct BriefRequest {
     pub api_key: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+impl std::fmt::Debug for BriefRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BriefRequest")
+            .field("manifest_id", &self.manifest_id)
+            .field("llm_url", &self.llm_url)
+            .field("model", &self.model)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
+}
+
+#[derive(Deserialize)]
 pub struct TryBriefRequest {
     pub session_id: String,
     #[serde(default)]
@@ -171,6 +182,17 @@ pub struct TryBriefRequest {
     pub model: Option<String>,
     #[serde(default)]
     pub api_key: Option<String>,
+}
+
+impl std::fmt::Debug for TryBriefRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TryBriefRequest")
+            .field("session_id", &self.session_id)
+            .field("llm_url", &self.llm_url)
+            .field("model", &self.model)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -2319,5 +2341,44 @@ os_matrix = ["linux", "macos", "windows"]
         assert!(resolve_clone_destination("demo/..", None).is_err());
         assert!(resolve_clone_destination("demo/bad\0repo", None).is_err());
         assert!(resolve_clone_destination("demo/repo", Some("/tmp/repoforge-safe-dest")).is_ok());
+    }
+
+    #[test]
+    fn brief_requests_redact_api_key_and_ui_clears_dom_password_input() {
+        let secret = "sk-super-secret-token-9988";
+        let req = BriefRequest {
+            manifest_id: "demo/repo".to_string(),
+            llm_url: Some("https://api.openai.com/v1/chat/completions".to_string()),
+            model: Some("gpt-4o-mini".to_string()),
+            api_key: Some(secret.to_string()),
+        };
+        let dbg = format!("{req:?}");
+        assert!(dbg.contains("[REDACTED]"), "expected redaction in {dbg}");
+        assert!(!dbg.contains(secret), "secret leaked in {dbg}");
+
+        let try_req = TryBriefRequest {
+            session_id: "sess-1".to_string(),
+            llm_url: Some("https://api.openai.com/v1/chat/completions".to_string()),
+            model: Some("gpt-4o-mini".to_string()),
+            api_key: Some(secret.to_string()),
+        };
+        let try_dbg = format!("{try_req:?}");
+        assert!(
+            try_dbg.contains("[REDACTED]"),
+            "expected redaction in {try_dbg}"
+        );
+        assert!(!try_dbg.contains(secret), "secret leaked in {try_dbg}");
+
+        let none_req = BriefRequest {
+            manifest_id: "demo/repo".to_string(),
+            llm_url: None,
+            model: None,
+            api_key: None,
+        };
+        assert!(format!("{none_req:?}").contains("api_key: None"));
+
+        assert!(INDEX_HTML.contains("briefAiKeyEl.value = '';"));
+        assert!(INDEX_HTML.contains("BRIEF_KEY_PLACEHOLDER_ACTIVE"));
+        assert!(INDEX_HTML.contains("Key loaded in memory"));
     }
 }
