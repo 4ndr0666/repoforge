@@ -2881,6 +2881,8 @@ briefAiOllamaBtn.addEventListener('click', () => {
   briefAiUrlEl.value = 'http://127.0.0.1:11434/v1/chat/completions';
   if (!briefAiModelEl.value.trim()) briefAiModelEl.value = 'llama3.2';
 });
+const BRIEF_KEY_PLACEHOLDER_DEFAULT = 'Optional Bearer token (in-memory only)';
+const BRIEF_KEY_PLACEHOLDER_ACTIVE = 'Key loaded in memory (type to replace, or CLEAR)';
 briefAiClearBtn.addEventListener('click', () => {
   AI_BRIEF_CFG.llm_url = '';
   AI_BRIEF_CFG.model = '';
@@ -2888,13 +2890,21 @@ briefAiClearBtn.addEventListener('click', () => {
   briefAiUrlEl.value = '';
   briefAiModelEl.value = '';
   briefAiKeyEl.value = '';
+  briefAiKeyEl.placeholder = BRIEF_KEY_PLACEHOLDER_DEFAULT;
   briefAiCfgBtn.textContent = 'AI BRIEF ⚙';
   briefAiPopoverEl.classList.add('hidden');
 });
 briefAiApplyBtn.addEventListener('click', () => {
   AI_BRIEF_CFG.llm_url = briefAiUrlEl.value.trim();
   AI_BRIEF_CFG.model = briefAiModelEl.value.trim();
-  AI_BRIEF_CFG.api_key = briefAiKeyEl.value.trim();
+  const enteredKey = briefAiKeyEl.value.trim();
+  if (enteredKey) {
+    AI_BRIEF_CFG.api_key = enteredKey;
+  }
+  briefAiKeyEl.value = '';
+  briefAiKeyEl.placeholder = AI_BRIEF_CFG.api_key
+    ? BRIEF_KEY_PLACEHOLDER_ACTIVE
+    : BRIEF_KEY_PLACEHOLDER_DEFAULT;
   briefAiCfgBtn.textContent = AI_BRIEF_CFG.llm_url ? 'AI BRIEF ●' : 'AI BRIEF ⚙';
   briefAiPopoverEl.classList.add('hidden');
   if (ACTIVE_ID) runPreflightBrief();

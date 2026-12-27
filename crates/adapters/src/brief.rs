@@ -6,14 +6,24 @@ use std::time::Duration;
 
 const MAX_BRIEF_READ_BYTES: usize = 65_536;
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LlmBriefConfig {
     #[serde(default)]
     pub llm_url: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub api_key: Option<String>,
+}
+
+impl std::fmt::Debug for LlmBriefConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LlmBriefConfig")
+            .field("llm_url", &self.llm_url)
+            .field("model", &self.model)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -287,7 +297,7 @@ pub fn extract_local_brief(manifest: &RepoManifest, work_dir: &Path) -> RepoBrie
         detected_stack.push(format!("adapter:{:?}", manifest.adapter));
     }
     if suggested_commands.is_empty() {
-        suggested_commands.push("ls -la".to_string());
+        suggested_commands.push(if cfg!(windows) { "dir" } else { "ls -la" }.to_string());
     }
 
     let manifest_note = manifest
@@ -321,21 +331,302 @@ pub fn extract_local_brief(manifest: &RepoManifest, work_dir: &Path) -> RepoBrie
     }
 }
 
-fn validate_llm_url(url: &str) -> bool {
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LlmHost {
+    Ip(std::net::IpAddr),
+    Localhost,
+    RemoteDomain(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedLlmEndpoint {
+    is_https: bool,
+    host: LlmHost,
+    port: u16,
+}
+
+fn is_public_global_ipv4(v4: std::net::Ipv4Addr) -> bool {
+    let [a, b, c, _d] = v4.octets();
+    !(a == 0
+        || v4.is_loopback()
+        || v4.is_private()
+        || v4.is_link_local()
+        || (a == 100 && (b & 0b1100_0000) == 64)
+        || v4.is_broadcast()
+        || v4.is_multicast()
+        || v4.is_documentation()
+        || (a == 192 && b == 0 && c == 0)
+        || (a == 192 && b == 88 && c == 99)
+        || (a == 198 && (b == 18 || b == 19))
+        || a >= 240)
+}
+
+fn is_public_global_ipv6(v6: std::net::Ipv6Addr) -> bool {
+    if v6.to_ipv4_mapped().is_some() {
+        return false;
+    }
+    let segs = v6.segments();
+    if (segs[0] & 0xe000) != 0x2000 {
+        return false;
+    }
+    // Reject documentation (2001:db8::/32), Teredo (2001::/32), and 6to4 (2002::/16).
+    !((segs[0] == 0x2001 && (segs[1] == 0x0db8 || segs[1] == 0x0000)) || segs[0] == 0x2002)
+}
+
+fn is_public_global_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => is_public_global_ipv4(v4),
+        std::net::IpAddr::V6(v6) => is_public_global_ipv6(v6),
+    }
+}
+
+fn parse_port(raw_port: &str) -> Option<u16> {
+    if raw_port.is_empty() || !raw_port.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    raw_port.parse::<u16>().ok().filter(|&p| p >= 1)
+}
+
+fn is_valid_hostname_syntax(host: &str) -> bool {
+    if host.is_empty()
+        || host.starts_with('.')
+        || host.ends_with('.')
+        || host.contains("..")
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+    {
+        return false;
+    }
+    host.split('.')
+        .all(|label| !label.is_empty() && !label.starts_with('-') && !label.ends_with('-'))
+}
+
+fn parse_llm_endpoint(url: &str) -> Option<ParsedLlmEndpoint> {
     if url.is_empty() || url.starts_with('-') {
-        return false;
+        return None;
     }
-    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return false;
+    if url
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+    {
+        return None;
     }
-    let Some(rest) = url
-        .strip_prefix("http://")
-        .or_else(|| url.strip_prefix("https://"))
-    else {
-        return false;
+    let (is_https, rest, default_port) = if let Some(r) = url.strip_prefix("https://") {
+        (true, r, 443u16)
+    } else {
+        let r = url.strip_prefix("http://")?;
+        (false, r, 80u16)
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    !authority.is_empty()
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+
+    let (host, port) = if let Some(after_bracket) = authority.strip_prefix('[') {
+        let close = after_bracket.find(']')?;
+        let ip_str = &after_bracket[..close];
+        if ip_str.contains('%') {
+            return None;
+        }
+        let v6: std::net::Ipv6Addr = ip_str.parse().ok()?;
+        let tail = &after_bracket[close + 1..];
+        let port = if tail.is_empty() {
+            default_port
+        } else {
+            parse_port(tail.strip_prefix(':')?)?
+        };
+        (LlmHost::Ip(std::net::IpAddr::V6(v6)), port)
+    } else {
+        if authority.contains('[') || authority.contains(']') {
+            return None;
+        }
+        let (raw_host, port) = if let Some((h, p)) = authority.split_once(':') {
+            if p.contains(':') {
+                return None;
+            }
+            (h, parse_port(p)?)
+        } else {
+            (authority, default_port)
+        };
+        if !is_valid_hostname_syntax(raw_host) {
+            return None;
+        }
+        let lower = raw_host.to_ascii_lowercase();
+        if lower == "metadata.google.internal"
+            || lower.ends_with(".metadata.google.internal")
+            || lower == "metadata"
+            || lower == "instance-data"
+        {
+            return None;
+        }
+        if let Ok(v4) = lower.parse::<std::net::Ipv4Addr>() {
+            (LlmHost::Ip(std::net::IpAddr::V4(v4)), port)
+        } else {
+            // Require the final DNS label to start with an ASCII letter so decimal,
+            // hex, octal, and short-form IPv4 literals (e.g. 2852039166, 0xa9fea9fe,
+            // 0251.0376.0251.0376, 169.254.43518) are deterministically rejected.
+            let last_label = lower.rsplit('.').next()?;
+            if !last_label
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphabetic)
+            {
+                return None;
+            }
+            if lower == "localhost" {
+                (LlmHost::Localhost, port)
+            } else {
+                (LlmHost::RemoteDomain(lower), port)
+            }
+        }
+    };
+
+    let is_loopback = matches!(
+        host,
+        LlmHost::Localhost
+            | LlmHost::Ip(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
+            | LlmHost::Ip(std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST))
+    );
+    if !is_loopback {
+        if !is_https {
+            return None;
+        }
+        if let LlmHost::Ip(ip) = host {
+            if !is_public_global_ip(ip) {
+                return None;
+            }
+        }
+    }
+
+    Some(ParsedLlmEndpoint {
+        is_https,
+        host,
+        port,
+    })
+}
+
+#[cfg(test)]
+fn validate_llm_url(url: &str) -> bool {
+    parse_llm_endpoint(url).is_some()
+}
+
+fn format_curl_resolve_ip(ip: &std::net::IpAddr) -> String {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.to_string(),
+        std::net::IpAddr::V6(v6) => format!("[{v6}]"),
+    }
+}
+
+/// Validates resolved IPs for an already-parsed LLM endpoint and returns an optional
+/// `curl --resolve` entry (`host:port:ip[,ip...]`) to eliminate DNS rebinding.
+/// Bracketed IPv6 literals return `Some(None)` because `curl` performs no DNS lookup
+/// and `CURLOPT_RESOLVE` rejects `[::1]:port:[::1]`.
+fn vet_resolved_ips_for_host(
+    host: &LlmHost,
+    port: u16,
+    resolved: &[std::net::IpAddr],
+) -> Option<Option<String>> {
+    match host {
+        LlmHost::Ip(std::net::IpAddr::V4(v4)) => Some(Some(format!("{v4}:{port}:{v4}"))),
+        LlmHost::Ip(std::net::IpAddr::V6(_)) => Some(None),
+        LlmHost::Localhost => {
+            if resolved.is_empty() {
+                return None;
+            }
+            let mut vetted = Vec::new();
+            for ip in resolved {
+                let is_loop = *ip == std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+                    || *ip == std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST);
+                if !is_loop {
+                    return None;
+                }
+                let formatted = format_curl_resolve_ip(ip);
+                if !vetted.contains(&formatted) && vetted.len() < 8 {
+                    vetted.push(formatted);
+                }
+            }
+            Some(Some(format!("localhost:{port}:{}", vetted.join(","))))
+        }
+        LlmHost::RemoteDomain(domain) => {
+            if resolved.is_empty() {
+                return None;
+            }
+            let mut vetted = Vec::new();
+            for ip in resolved {
+                if !is_public_global_ip(*ip) {
+                    return None;
+                }
+                let formatted = format_curl_resolve_ip(ip);
+                if !vetted.contains(&formatted) && vetted.len() < 8 {
+                    vetted.push(formatted);
+                }
+            }
+            Some(Some(format!("{domain}:{port}:{}", vetted.join(","))))
+        }
+    }
+}
+
+async fn resolve_vetted_llm_target(url: &str) -> Option<Option<String>> {
+    let parsed = parse_llm_endpoint(url)?;
+    let _ = parsed.is_https;
+    match &parsed.host {
+        LlmHost::Ip(_) => vet_resolved_ips_for_host(&parsed.host, parsed.port, &[]),
+        LlmHost::Localhost => {
+            let addrs: Vec<std::net::IpAddr> = tokio::time::timeout(
+                Duration::from_secs(4),
+                tokio::net::lookup_host(("localhost", parsed.port)),
+            )
+            .await
+            .ok()?
+            .ok()?
+            .map(|sa| sa.ip())
+            .collect();
+            vet_resolved_ips_for_host(&parsed.host, parsed.port, &addrs)
+        }
+        LlmHost::RemoteDomain(domain) => {
+            let addrs: Vec<std::net::IpAddr> = tokio::time::timeout(
+                Duration::from_secs(4),
+                tokio::net::lookup_host((domain.as_str(), parsed.port)),
+            )
+            .await
+            .ok()?
+            .ok()?
+            .map(|sa| sa.ip())
+            .collect();
+            vet_resolved_ips_for_host(&parsed.host, parsed.port, &addrs)
+        }
+    }
+}
+
+fn resolve_llm_credentials_from(
+    llm_override: Option<&LlmBriefConfig>,
+    env_url: Option<&str>,
+    env_model: Option<&str>,
+    env_api_key: Option<&str>,
+) -> Option<(String, String, Option<String>)> {
+    let clean = |opt: Option<&str>| {
+        opt.map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let override_url = clean(llm_override.and_then(|c| c.llm_url.as_deref()));
+    let override_model = clean(llm_override.and_then(|c| c.model.as_deref()));
+    let override_key = clean(llm_override.and_then(|c| c.api_key.as_deref()));
+    let model = override_model
+        .or_else(|| clean(env_model))
+        .unwrap_or_else(|| "llama3.2".to_string());
+
+    if let Some(llm_url) = override_url {
+        // Pair api_key strictly by URL source: never attach ambient REPOFORGE_LLM_API_KEY
+        // when the endpoint URL came from a caller-supplied override.
+        return Some((llm_url, model, override_key));
+    }
+    if let Some(llm_url) = clean(env_url) {
+        let api_key = override_key.or_else(|| clean(env_api_key));
+        return Some((llm_url, model, api_key));
+    }
+    None
 }
 
 fn escape_curl_config_value(value: &str) -> String {
@@ -413,11 +704,30 @@ fn pinned_github_raw_readme_url(repo_url: &str, commit_sha: &str) -> Option<Stri
     ))
 }
 
+async fn read_bounded_stdout<R: tokio::io::AsyncRead + Unpin>(
+    reader: R,
+    max_bytes: usize,
+) -> std::io::Result<(Vec<u8>, bool)> {
+    use tokio::io::AsyncReadExt;
+    let mut buf = Vec::with_capacity(max_bytes.min(8192));
+    let mut limited = reader.take((max_bytes as u64).saturating_add(1));
+    limited.read_to_end(&mut buf).await?;
+    if buf.len() > max_bytes {
+        buf.truncate(max_bytes);
+        Ok((buf, true))
+    } else {
+        Ok((buf, false))
+    }
+}
+
 async fn fetch_pinned_github_readme(manifest: &RepoManifest) -> Option<String> {
     use std::process::Stdio;
     let url = pinned_github_raw_readme_url(&manifest.repo_url, &manifest.commit_sha)?;
     let mut cmd = tokio::process::Command::new("curl");
     cmd.arg("-fsSL")
+        .arg("-g")
+        .arg("--connect-timeout")
+        .arg("5")
         .arg("--max-time")
         .arg("5")
         .arg("--max-filesize")
@@ -425,22 +735,30 @@ async fn fetch_pinned_github_readme(manifest: &RepoManifest) -> Option<String> {
         .arg("--proto")
         .arg("=https")
         .arg(&url)
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    let out = tokio::time::timeout(Duration::from_secs(6), cmd.output())
+    let run_fetch = async {
+        let mut child = cmd.spawn().ok()?;
+        let stdout = child.stdout.take()?;
+        let (bytes, truncated) = read_bounded_stdout(stdout, MAX_BRIEF_READ_BYTES)
+            .await
+            .ok()?;
+        if truncated {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return None;
+        }
+        let status = child.wait().await.ok()?;
+        if !status.success() || bytes.is_empty() {
+            return None;
+        }
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    };
+    tokio::time::timeout(Duration::from_secs(6), run_fetch)
         .await
         .ok()?
-        .ok()?;
-    if !out.status.success() || out.stdout.is_empty() {
-        return None;
-    }
-    let slice = if out.stdout.len() > MAX_BRIEF_READ_BYTES {
-        &out.stdout[..MAX_BRIEF_READ_BYTES]
-    } else {
-        &out.stdout[..]
-    };
-    Some(String::from_utf8_lossy(slice).into_owned())
 }
 
 /// Runs deterministic local extraction first, and if `REPOFORGE_LLM_URL` is
@@ -512,41 +830,20 @@ pub async fn generate_repo_brief_with_config(
         }
     };
 
-    let resolved_url = llm_override
-        .and_then(|c| c.llm_url.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            std::env::var("REPOFORGE_LLM_URL")
-                .ok()
-                .map(|s| s.trim().to_string())
-        });
-    let Some(llm_url) = resolved_url else {
+    let env_url = std::env::var("REPOFORGE_LLM_URL").ok();
+    let env_model = std::env::var("REPOFORGE_LLM_MODEL").ok();
+    let env_api_key = std::env::var("REPOFORGE_LLM_API_KEY").ok();
+    let Some((llm_url, model, api_key)) = resolve_llm_credentials_from(
+        llm_override,
+        env_url.as_deref(),
+        env_model.as_deref(),
+        env_api_key.as_deref(),
+    ) else {
         return brief;
     };
-    if !validate_llm_url(&llm_url) {
+    let Some(curl_resolve) = resolve_vetted_llm_target(&llm_url).await else {
         return brief;
-    }
-
-    let model = llm_override
-        .and_then(|c| c.model.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            std::env::var("REPOFORGE_LLM_MODEL")
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-        })
-        .unwrap_or_else(|| "llama3.2".to_string());
-    let api_key = llm_override
-        .and_then(|c| c.api_key.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(|| std::env::var("REPOFORGE_LLM_API_KEY").ok());
+    };
 
     let prompt_context = serde_json::json!({
         "manifest_id": brief.manifest_id,
@@ -591,15 +888,23 @@ pub async fn generate_repo_brief_with_config(
 
     let mut cmd = tokio::process::Command::new("curl");
     cmd.arg("-sS")
+        .arg("-g")
+        .arg("--connect-timeout")
+        .arg("5")
         .arg("--max-time")
         .arg("12")
+        .arg("--max-filesize")
+        .arg("65536")
         .arg("--proto")
-        .arg("=http,https")
-        .arg("--config")
+        .arg("=http,https");
+    if let Some(resolve_entry) = curl_resolve {
+        cmd.arg("--resolve").arg(resolve_entry);
+    }
+    cmd.arg("--config")
         .arg("-")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::null())
         .kill_on_drop(true);
 
     let run_curl = async {
@@ -609,22 +914,33 @@ pub async fn generate_repo_brief_with_config(
             drop(stdin);
             if write_res.is_err() {
                 let _ = child.kill().await;
+                let _ = child.wait().await;
                 return None;
             }
         }
-        child.wait_with_output().await.ok()
+        let stdout = child.stdout.take()?;
+        let (bytes, truncated) = read_bounded_stdout(stdout, MAX_BRIEF_READ_BYTES)
+            .await
+            .ok()?;
+        if truncated {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return None;
+        }
+        let status = child.wait().await.ok()?;
+        if !status.success() {
+            return None;
+        }
+        Some(bytes)
     };
 
-    let output = tokio::time::timeout(Duration::from_secs(13), run_curl).await;
-    if let Ok(Some(out)) = output {
-        if out.status.success() {
-            if let Ok(resp) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
-                if let Some(cleaned) = extract_llm_brief_content(&resp) {
-                    brief.plain_english = truncate_chars(&cleaned, 900);
-                    brief.summary = truncate_chars(&cleaned, 220);
-                    brief.ai_assisted = true;
-                    brief.ai_provider = Some(model);
-                }
+    if let Ok(Some(bytes)) = tokio::time::timeout(Duration::from_secs(13), run_curl).await {
+        if let Ok(resp) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+            if let Some(cleaned) = extract_llm_brief_content(&resp) {
+                brief.plain_english = truncate_chars(&cleaned, 900);
+                brief.summary = truncate_chars(&cleaned, 220);
+                brief.ai_assisted = true;
+                brief.ai_provider = Some(model);
             }
         }
     }
@@ -704,6 +1020,9 @@ mod tests {
             tmp.path(),
         );
         assert_eq!(brief.summary, "Manifest fallback description");
+        #[cfg(windows)]
+        assert_eq!(brief.suggested_commands, vec!["dir".to_string()]);
+        #[cfg(not(windows))]
         assert_eq!(brief.suggested_commands, vec!["ls -la".to_string()]);
     }
 
@@ -806,22 +1125,309 @@ os_matrix = ["linux", "macos", "windows"]
     fn validate_llm_url_allows_http_and_blocks_ssrf_and_flag_injection() {
         assert!(validate_llm_url("http://127.0.0.1:11434/api/chat"));
         assert!(validate_llm_url(
-            "https://api.openai.com/v1/chat/completions"
+            "http://localhost:11434/v1/chat/completions"
         ));
         assert!(validate_llm_url("http://[::1]:11434/v1/chat/completions"));
-
-        assert!(!validate_llm_url(""));
-        assert!(!validate_llm_url("file:///etc/passwd"));
-        assert!(!validate_llm_url("ftp://example.com/model"));
-        assert!(!validate_llm_url("-X"));
-        assert!(!validate_llm_url("--config=/etc/passwd"));
-        assert!(!validate_llm_url("http://127.0.0.1:11434/api chat"));
-        assert!(!validate_llm_url(
-            "http://127.0.0.1:11434/api\nX-Injected: 1"
+        assert!(validate_llm_url(
+            "https://api.openai.com/v1/chat/completions"
         ));
-        assert!(!validate_llm_url("http://127.0.0.1:11434/api\r\n"));
-        assert!(!validate_llm_url("http://"));
-        assert!(!validate_llm_url("https:///no-host"));
+        assert!(validate_llm_url("https://104.18.7.192/v1/chat/completions"));
+        assert!(validate_llm_url(
+            "https://[2606:4700::6812:7c0]:443/v1/chat/completions"
+        ));
+
+        for blocked in [
+            "",
+            "file:///etc/passwd",
+            "ftp://example.com/model",
+            "-X",
+            "--config=/etc/passwd",
+            "http://127.0.0.1:11434/api chat",
+            "http://127.0.0.1:11434/api\nX-Injected: 1",
+            "http://127.0.0.1:11434/api\r\n",
+            "http://127.0.0.1:11434/a\\b",
+            "http://",
+            "https:///no-host",
+            // Remote cleartext HTTP forbidden (Bearer token protection)
+            "http://api.openai.com/v1/chat/completions",
+            // Cloud metadata and link-local
+            "http://169.254.169.254/latest/meta-data/",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://169.254.170.2/v2/credentials",
+            "http://[::ffff:169.254.169.254]/latest/meta-data/",
+            "https://[::ffff:169.254.169.254]/latest/meta-data/",
+            "https://[::ffff:127.0.0.1]:11434/v1/chat/completions",
+            "https://[fe80::1]/v1/chat/completions",
+            "https://[fe80::1%25eth0]/v1/chat/completions",
+            "https://[fc00::1]/v1/chat/completions",
+            "https://[2002:a9fe:a9fe::1]/latest/meta-data/",
+            "https://100.100.100.200/latest/meta-data/",
+            "https://metadata.google.internal/computeMetadata/v1/",
+            "https://sub.metadata.google.internal/",
+            // Private/unspecified/reserved IPv4
+            "https://10.0.0.1/v1/chat/completions",
+            "https://172.16.0.1/v1/chat/completions",
+            "https://192.168.1.1/v1/chat/completions",
+            "https://0.0.0.0/v1/chat/completions",
+            "http://0.0.0.0:11434/v1/chat/completions",
+            // Userinfo authority confusion
+            "http://localhost@169.254.169.254/latest/meta-data/",
+            "https://api.openai.com@169.254.169.254/",
+            // Alternate decimal/hex/octal/short-form IPv4 encodings
+            "https://2852039166/latest/meta-data/",
+            "https://0xa9fea9fe/latest/meta-data/",
+            "https://0251.0376.0251.0376/latest/meta-data/",
+            "https://169.254.43518/latest/meta-data/",
+            // Invalid ports
+            "http://127.0.0.1:0/v1/chat/completions",
+            "http://127.0.0.1:99999/v1/chat/completions",
+        ] {
+            assert!(
+                !validate_llm_url(blocked),
+                "expected validate_llm_url to reject: {blocked}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn vet_resolved_ips_blocks_dns_rebinding_and_pins_curl_resolve() {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+        let remote = LlmHost::RemoteDomain("api.openai.com".to_string());
+        let pub_v4 = IpAddr::V4(Ipv4Addr::new(104, 18, 7, 192));
+        let pub_v6 = IpAddr::V6(Ipv6Addr::new(0x2606, 0x4700, 0, 0, 0, 0, 0x6812, 0x07c0));
+        let meta_v4 = IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254));
+        let mapped_meta = IpAddr::V6(Ipv4Addr::new(169, 254, 169, 254).to_ipv6_mapped());
+        let ali_meta = IpAddr::V4(Ipv4Addr::new(100, 100, 100, 200));
+        let loop_v4 = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+        assert_eq!(vet_resolved_ips_for_host(&remote, 443, &[]), None);
+        assert_eq!(vet_resolved_ips_for_host(&remote, 443, &[meta_v4]), None);
+        assert_eq!(
+            vet_resolved_ips_for_host(&remote, 443, &[mapped_meta]),
+            None
+        );
+        assert_eq!(vet_resolved_ips_for_host(&remote, 443, &[ali_meta]), None);
+        assert_eq!(vet_resolved_ips_for_host(&remote, 443, &[loop_v4]), None);
+        assert_eq!(
+            vet_resolved_ips_for_host(&remote, 443, &[pub_v4, meta_v4]),
+            None
+        );
+        assert_eq!(
+            vet_resolved_ips_for_host(&remote, 443, &[pub_v4, pub_v6]),
+            Some(Some(
+                "api.openai.com:443:104.18.7.192,[2606:4700::6812:7c0]".to_string()
+            ))
+        );
+        assert_eq!(
+            vet_resolved_ips_for_host(&LlmHost::Localhost, 11434, &[pub_v4]),
+            None
+        );
+        assert_eq!(
+            vet_resolved_ips_for_host(&LlmHost::Ip(IpAddr::V6(Ipv6Addr::LOCALHOST)), 11434, &[]),
+            Some(None)
+        );
+
+        let local_target =
+            resolve_vetted_llm_target("http://localhost:11434/v1/chat/completions").await;
+        assert!(
+            matches!(local_target, Some(Some(ref entry)) if entry.starts_with("localhost:11434:")),
+            "expected vetted localhost --resolve entry, got {local_target:?}"
+        );
+    }
+
+    #[test]
+    fn resolve_llm_credentials_pairs_api_key_strictly_by_url_source() {
+        let override_cfg = LlmBriefConfig {
+            llm_url: Some("https://override.example/v1/chat/completions".to_string()),
+            model: Some("custom-model".to_string()),
+            api_key: None,
+        };
+        let (url, model, key) = resolve_llm_credentials_from(
+            Some(&override_cfg),
+            Some("https://env.example/v1/chat/completions"),
+            Some("env-model"),
+            Some("env-secret-key"),
+        )
+        .unwrap();
+        assert_eq!(url, "https://override.example/v1/chat/completions");
+        assert_eq!(model, "custom-model");
+        assert_eq!(key, None);
+
+        let override_with_key = LlmBriefConfig {
+            llm_url: Some("https://override.example/v1/chat/completions".to_string()),
+            model: None,
+            api_key: Some("caller-key".to_string()),
+        };
+        let (_, _, key2) = resolve_llm_credentials_from(
+            Some(&override_with_key),
+            Some("https://env.example/v1/chat/completions"),
+            Some("env-model"),
+            Some("env-secret-key"),
+        )
+        .unwrap();
+        assert_eq!(key2.as_deref(), Some("caller-key"));
+
+        let (env_url, env_model, env_key) = resolve_llm_credentials_from(
+            Some(&LlmBriefConfig::default()),
+            Some("https://env.example/v1/chat/completions"),
+            Some("env-model"),
+            Some("env-secret-key"),
+        )
+        .unwrap();
+        assert_eq!(env_url, "https://env.example/v1/chat/completions");
+        assert_eq!(env_model, "env-model");
+        assert_eq!(env_key.as_deref(), Some("env-secret-key"));
+
+        assert_eq!(
+            resolve_llm_credentials_from(None, None, Some("env-model"), Some("env-secret-key")),
+            None
+        );
+    }
+
+    #[test]
+    fn llm_brief_config_redacts_debug_and_skips_serializing_api_key() {
+        let secret = "sk-top-secret-brief-key-1234";
+        let cfg = LlmBriefConfig {
+            llm_url: Some("https://api.openai.com/v1/chat/completions".to_string()),
+            model: Some("gpt-4o-mini".to_string()),
+            api_key: Some(secret.to_string()),
+        };
+        let dbg = format!("{cfg:?}");
+        assert!(dbg.contains("[REDACTED]"), "expected redaction in {dbg}");
+        assert!(!dbg.contains(secret), "secret leaked in {dbg}");
+
+        let json = serde_json::to_string(&cfg).unwrap();
+        assert!(!json.contains("api_key"), "api_key serialized in {json}");
+        assert!(!json.contains(secret), "secret leaked in {json}");
+    }
+
+    #[tokio::test]
+    async fn read_bounded_stdout_enforces_cap_and_flags_truncation() {
+        let exact = vec![b'a'; MAX_BRIEF_READ_BYTES];
+        let (buf_exact, trunc_exact) = read_bounded_stdout(exact.as_slice(), MAX_BRIEF_READ_BYTES)
+            .await
+            .unwrap();
+        assert_eq!(buf_exact.len(), MAX_BRIEF_READ_BYTES);
+        assert!(!trunc_exact);
+
+        let over = vec![b'b'; MAX_BRIEF_READ_BYTES + 50_000];
+        let (buf_over, trunc_over) = read_bounded_stdout(over.as_slice(), MAX_BRIEF_READ_BYTES)
+            .await
+            .unwrap();
+        assert_eq!(buf_over.len(), MAX_BRIEF_READ_BYTES);
+        assert!(trunc_over);
+    }
+
+    #[tokio::test]
+    async fn generate_repo_brief_with_config_refines_over_loopback_and_aborts_oversized_stream() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        async fn drain_http_request(stream: &mut tokio::net::TcpStream) {
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let mut header_end = None;
+            let mut content_len = 0usize;
+            while buf.len() < 65_536 {
+                let Ok(n) = stream.read(&mut chunk).await else {
+                    break;
+                };
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                if header_end.is_none() {
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = Some(pos + 4);
+                        let hdr = String::from_utf8_lossy(&buf[..pos]);
+                        for line in hdr.lines() {
+                            if let Some((k, v)) = line.split_once(':') {
+                                if k.eq_ignore_ascii_case("content-length") {
+                                    content_len = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(end) = header_end {
+                    if buf.len() >= end + content_len {
+                        break;
+                    }
+                }
+            }
+        }
+
+        let listener_ok = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr_ok = listener_ok.local_addr().unwrap();
+        let srv_ok = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener_ok.accept().await {
+                drain_http_request(&mut stream).await;
+                let body = r#"{"choices":[{"message":{"content":"Loopback brief refined cleanly over HTTP."}}]}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let manifest = sample_manifest(Some("Deterministic fallback note"));
+        let ok_cfg = LlmBriefConfig {
+            llm_url: Some(format!("http://{addr_ok}/v1/chat/completions")),
+            model: Some("local-test-model".to_string()),
+            api_key: None,
+        };
+        let brief_ok =
+            generate_repo_brief_with_config(&manifest, Some(tmp.path()), Some(&ok_cfg)).await;
+        let _ = srv_ok.await;
+        assert!(brief_ok.ai_assisted, "expected loopback LLM refinement");
+        assert_eq!(brief_ok.ai_provider.as_deref(), Some("local-test-model"));
+        assert_eq!(
+            brief_ok.plain_english,
+            "Loopback brief refined cleanly over HTTP."
+        );
+
+        let listener_big = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr_big = listener_big.local_addr().unwrap();
+        let srv_big = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener_big.accept().await {
+                drain_http_request(&mut stream).await;
+                let _ = stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                let chunk_data = vec![b'x'; 32_768];
+                let chunk_hdr = format!("{:x}\r\n", chunk_data.len());
+                for _ in 0..5 {
+                    if stream.write_all(chunk_hdr.as_bytes()).await.is_err()
+                        || stream.write_all(&chunk_data).await.is_err()
+                        || stream.write_all(b"\r\n").await.is_err()
+                    {
+                        break;
+                    }
+                }
+                let _ = stream.write_all(b"0\r\n\r\n").await;
+                let _ = stream.shutdown().await;
+            }
+        });
+
+        let big_cfg = LlmBriefConfig {
+            llm_url: Some(format!("http://{addr_big}/v1/chat/completions")),
+            model: Some("oversized-model".to_string()),
+            api_key: None,
+        };
+        let brief_big =
+            generate_repo_brief_with_config(&manifest, Some(tmp.path()), Some(&big_cfg)).await;
+        let _ = srv_big.await;
+        assert!(
+            !brief_big.ai_assisted,
+            "oversized chunked LLM response must abort and fall back"
+        );
+        assert_eq!(brief_big.summary, "Deterministic fallback note");
     }
 
     #[test]
