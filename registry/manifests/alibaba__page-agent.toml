@@ -14,4 +14,4 @@ budget_cap_usd = 0.10
 preflight_binaries = ["git", "node", "npm"]
 provision_cmd = ['sh', '-c', 'git init -q && git fetch --depth 1 https://github.com/alibaba/page-agent.git d8dd334487cb2de14206aa8ca939a1613cd612dc && git checkout -q FETCH_HEAD']
 smoke_probe_cmd = ['sh', '-c', 'test "$(git rev-parse HEAD)" = "d8dd334487cb2de14206aa8ca939a1613cd612dc" && test -n "$(ls -A)"']
-notes = "Single-line JS web agent embed; egress/security audit test"
+notes = "Drop-in JavaScript GUI agent that embeds into any web page to automate browser tasks via natural language"

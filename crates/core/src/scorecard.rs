@@ -109,6 +109,8 @@ impl ScoreBreakdown {
 pub struct Scorecard {
     pub schema_version: String,
     pub manifest_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_description: Option<String>,
     pub manifest_sha256: String,
     pub repo_commit_sha: String,
     pub host_os_arch: String,
@@ -139,8 +141,16 @@ impl Scorecard {
         } else {
             self.egress_violations.join(", ")
         };
+        let desc_line = self
+            .repo_description
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|d| format!("- **What It Is:** {d}\n"))
+            .unwrap_or_default();
         format!(
             "# Evidence Card — `{}`\n\n\
+             {}\
              - **Verdict:** `{}` · **Grade:** `{}` (`{}/100`)\n\
              - **Rubric Breakdown:** Setup `{}/25` · OS Parity `{}/20` · Egress `{}/25` · Cost `{}/15` · Teardown `{}/15`\n\
              - **Commit SHA:** `{}`\n\
@@ -156,6 +166,7 @@ impl Scorecard {
              - **Summary:** {}\n\n\
              > {}\n",
             self.manifest_id,
+            desc_line,
             self.verdict,
             self.rubric.grade,
             self.rubric.total,
@@ -192,6 +203,13 @@ impl Scorecard {
             self.egress_violations.join(", ")
         };
         let timestamp = self.timestamp_utc.to_rfc3339();
+        let desc_html = self
+            .repo_description
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|d| format!("<p><strong>What It Is:</strong> {}</p>", html_escape(d)))
+            .unwrap_or_default();
         format!(
             "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">\
              <title>Evidence Card · {id}</title>\
@@ -200,6 +218,7 @@ impl Scorecard {
              h1{{color:#15ffff;font-size:18px;margin-top:0}}.badge{{color:#22e5a8;font-weight:700}}\
              footer{{margin-top:16px;font-size:12px;color:#59636e}}</style></head>\
              <body><div class=\"card\"><h1>Evidence Card · {id}</h1>\
+             {desc_html}\
              <p>Verdict: <span class=\"badge\">{verdict}</span> · Grade: <span class=\"badge\">{grade} ({total}/100)</span></p>\
              <p>Rubric: Setup <code>{r_setup}/25</code> · OS Parity <code>{r_parity}/20</code> · Egress <code>{r_egress}/25</code> · Cost <code>{r_cost}/15</code> · Teardown <code>{r_teardown}/15</code></p>\
              <p>Commit: <code>{sha}</code> · Manifest SHA-256: <code>{manifest_sha}</code></p>\
@@ -210,6 +229,7 @@ impl Scorecard {
              <p>{summary}</p>\
              <footer>{disclosure}</footer></div></body></html>",
             id = html_escape(&self.manifest_id),
+            desc_html = desc_html,
             verdict = html_escape(&self.verdict.to_string()),
             grade = html_escape(&self.rubric.grade),
             total = self.rubric.total,
@@ -285,6 +305,9 @@ mod tests {
         let card = Scorecard {
             schema_version: SCORECARD_SCHEMA_VERSION.to_string(),
             manifest_id: "alibaba/page-agent".to_string(),
+            repo_description: Some(
+                "Drop-in JavaScript GUI agent that embeds into any web page.".to_string(),
+            ),
             manifest_sha256: "a".repeat(64),
             repo_commit_sha: "b".repeat(40),
             host_os_arch: "linux-x86_64".to_string(),
@@ -308,11 +331,13 @@ mod tests {
         assert_eq!(card, parsed);
 
         let md = card.render_markdown();
+        assert!(md.contains("**What It Is:** Drop-in JavaScript GUI agent"));
         assert!(md.contains("EGRESS_VIOLATION"));
         assert!(md.contains("Grade:** `F`"));
         assert!(md.contains(AI_DISCLOSURE_FOOTER));
 
         let html = card.render_html();
+        assert!(html.contains("<strong>What It Is:</strong> Drop-in JavaScript GUI agent"));
         assert!(html.contains("alibaba/page-agent"));
         assert!(html.contains(AI_DISCLOSURE_FOOTER));
         assert!(html.contains("Setup <code>0/25</code>"));

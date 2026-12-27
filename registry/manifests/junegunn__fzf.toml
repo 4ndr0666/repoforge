@@ -14,4 +14,4 @@ budget_cap_usd = 0.00
 preflight_binaries = ["git", "go"]
 provision_cmd = ['sh', '-c', 'git init -q && git fetch --depth 1 https://github.com/junegunn/fzf.git 75bf7e10a37a1083bad048e520b61214652773a8 && git checkout -q FETCH_HEAD']
 smoke_probe_cmd = ['sh', '-c', 'test "$(git rev-parse HEAD)" = "75bf7e10a37a1083bad048e520b61214652773a8" && test -f go.mod']
-notes = "Pure Go CLI; tests isolated GOPATH/GOMODCACHE, go.mod recipe detection, and go test brief"
+notes = "Interactive general-purpose command-line fuzzy finder for files, command history, processes, and git"

@@ -14,4 +14,4 @@ budget_cap_usd = 0.00
 preflight_binaries = ["git", "dotnet"]
 provision_cmd = ['sh', '-c', 'git init -q && git fetch --depth 1 https://github.com/microsoft/PowerToys.git 13ce65c1e76bf32f82c92095f1dbbade47567526 && git checkout -q FETCH_HEAD']
 smoke_probe_cmd = ['sh', '-c', 'test "$(git rev-parse HEAD)" = "13ce65c1e76bf32f82c92095f1dbbade47567526" && test -n "$(ls -A)"']
-notes = "Windows-only utility suite; tests fail-closed UNSUPPORTED_OS gate on Linux and macOS"
+notes = "Microsoft's open-source collection of Windows power-user utilities (window tiling, launcher, color picker, bulk rename)"

@@ -14,4 +14,4 @@ budget_cap_usd = 0.25
 preflight_binaries = ["git"]
 provision_cmd = ['sh', '-c', 'git init -q && git fetch --depth 1 https://github.com/MadsLorentzen/ai-job-search.git 3de60409b24e11a2153086a5a626030ca96ceb2e && git checkout -q FETCH_HEAD']
 smoke_probe_cmd = ['sh', '-c', 'test "$(git rev-parse HEAD)" = "3de60409b24e11a2153086a5a626030ca96ceb2e" && test -n "$(ls -A)"']
-notes = "Claude Code agent skill"
+notes = "AI-assisted job search workflow skill for matching roles, tailoring resumes, and tracking applications"

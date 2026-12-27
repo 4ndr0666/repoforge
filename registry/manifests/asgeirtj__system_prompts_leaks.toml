@@ -12,4 +12,4 @@ required_env_keys = []
 declared_egress_domains = ["github.com"]
 budget_cap_usd = 0.00
 preflight_binaries = []
-notes = "Reference-only leaked system prompts archive; zero code execution"
+notes = "Curated reference archive of leaked system prompts from major AI assistants and coding tools"

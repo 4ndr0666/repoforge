@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use axum::response::Html;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use repoforge_adapters::brief::{generate_repo_brief, RepoBrief};
+use repoforge_adapters::brief::{generate_repo_brief_with_config, LlmBriefConfig, RepoBrief};
 use repoforge_adapters::execute_manifest_with_active;
 use repoforge_adapters::provisioner::{
     probe_manifest_dependencies, provision_dependency, DependencyStatus, ManifestDependencyProbe,
@@ -149,6 +149,28 @@ pub struct TerminalLaunchResponse {
 #[derive(Debug, Deserialize)]
 pub struct SessionIdRequest {
     pub session_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BriefRequest {
+    pub manifest_id: String,
+    #[serde(default)]
+    pub llm_url: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub api_key: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TryBriefRequest {
+    pub session_id: String,
+    #[serde(default)]
+    pub llm_url: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub api_key: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -335,6 +357,7 @@ pub fn build_router(state: UiState) -> Router {
         .route("/api/manifests", get(list_manifests))
         .route("/api/acknowledgements", get(list_acks))
         .route("/api/acknowledge", post(post_ack))
+        .route("/api/brief", post(post_brief))
         .route("/api/verify", post(post_verify))
         .route("/api/deps/probe", post(post_deps_probe))
         .route("/api/deps/provision", post(post_deps_provision))
@@ -981,9 +1004,54 @@ async fn post_try_telemetry(
     }))
 }
 
+async fn post_brief(
+    State(state): State<UiState>,
+    Json(req): Json<BriefRequest>,
+) -> Result<Json<RepoBrief>, (StatusCode, String)> {
+    let loaded = state
+        .manifests
+        .iter()
+        .find(|m| m.manifest.id == req.manifest_id)
+        .ok_or_else(|| {
+            (
+                StatusCode::NOT_FOUND,
+                format!("unknown manifest {}", req.manifest_id),
+            )
+        })?;
+    let active_work_dir = {
+        let sessions = state.sessions.lock().await;
+        sessions
+            .values()
+            .find(|s| s.info.manifest_id == req.manifest_id)
+            .map(|s| s.info.work_dir.clone())
+    };
+    let llm_cfg = LlmBriefConfig {
+        llm_url: req.llm_url,
+        model: req.model,
+        api_key: req.api_key,
+    };
+    let started = std::time::Instant::now();
+    let brief = generate_repo_brief_with_config(
+        &loaded.manifest,
+        active_work_dir.as_deref(),
+        Some(&llm_cfg),
+    )
+    .await;
+    state.record_debug(
+        "POST /api/brief",
+        None,
+        true,
+        StatusCode::OK,
+        started.elapsed().as_millis() as u64,
+        Some(0),
+        format!("{} ai_assisted={}", req.manifest_id, brief.ai_assisted),
+    );
+    Ok(Json(brief))
+}
+
 async fn post_try_brief(
     State(state): State<UiState>,
-    Json(req): Json<SessionIdRequest>,
+    Json(req): Json<TryBriefRequest>,
 ) -> Result<Json<RepoBrief>, (StatusCode, String)> {
     let (manifest_id, work_dir) = {
         let sessions = state.sessions.lock().await;
@@ -1008,8 +1076,14 @@ async fn post_try_brief(
                 format!("unknown manifest {manifest_id}"),
             )
         })?;
+    let llm_cfg = LlmBriefConfig {
+        llm_url: req.llm_url,
+        model: req.model,
+        api_key: req.api_key,
+    };
     let started = std::time::Instant::now();
-    let brief = generate_repo_brief(&loaded.manifest, &work_dir).await;
+    let brief =
+        generate_repo_brief_with_config(&loaded.manifest, Some(&work_dir), Some(&llm_cfg)).await;
     state.record_debug(
         "POST /api/try/brief",
         Some(req.session_id),
@@ -1563,6 +1637,21 @@ Connection: close
         assert!(
             brief_resp.contains("404 Not Found"),
             "brief 404: {brief_resp}"
+        );
+
+        let pf_brief_body = r#"{"manifest_id":"demo/brief-ui"}"#;
+        let pf_brief_req = format!(
+            "POST /api/brief HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{pf_brief_body}",
+            pf_brief_body.len()
+        );
+        let pf_brief_resp = http_exchange(addr, &pf_brief_req).await;
+        assert!(
+            pf_brief_resp.contains("200 OK"),
+            "preflight brief 200: {pf_brief_resp}"
+        );
+        assert!(
+            pf_brief_resp.contains("Grounded UI description test"),
+            "preflight brief plain_english: {pf_brief_resp}"
         );
 
         let exec_body = r#"{"session_id":"nonexistent-session","command":"echo hi"}"#;

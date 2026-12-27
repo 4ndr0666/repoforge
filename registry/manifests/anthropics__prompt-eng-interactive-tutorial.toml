@@ -12,4 +12,4 @@ required_env_keys = []
 declared_egress_domains = ["github.com"]
 budget_cap_usd = 0.00
 preflight_binaries = []
-notes = "Reference-only interactive prompt engineering corpus; zero code execution, $0.00 budget, File Manager inspection"
+notes = "Anthropic's interactive step-by-step prompt engineering course and hands-on exercise workbook"

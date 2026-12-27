@@ -1024,6 +1024,92 @@
     border-radius: 2px;
     white-space: nowrap;
   }
+  .pf-brief-card {
+    margin-top: 10px;
+    padding: 12px 14px;
+    background: var(--metal-900);
+    border: 1px solid var(--emitter-shadow);
+    color: var(--text-primary);
+    font-size: 12px;
+    line-height: 1.55;
+  }
+  .pf-brief-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+  }
+  .pf-brief-title {
+    font-family: var(--font-display);
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    color: var(--emitter);
+  }
+  .pf-brief-badge {
+    font-size: 10px;
+    padding: 2px 7px;
+    border: 1px solid var(--metal-700);
+    color: var(--metal-300);
+    background: var(--metal-950);
+  }
+  .pf-brief-badge.ai-on {
+    border-color: var(--emitter);
+    color: var(--emitter);
+  }
+  .pf-brief-body {
+    margin: 4px 0 8px;
+    color: var(--metal-100);
+    font-size: 12.5px;
+    line-height: 1.55;
+  }
+  .pf-brief-meta {
+    font-size: 11px;
+    color: var(--text-secondary);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .brief-ai-popover {
+    margin-top: 8px;
+    padding: 10px 12px;
+    background: var(--metal-950);
+    border: 1px solid var(--metal-700);
+    display: grid;
+    gap: 8px;
+    font-size: 11px;
+  }
+  .brief-ai-row {
+    display: grid;
+    grid-template-columns: 92px 1fr;
+    gap: 8px;
+    align-items: center;
+  }
+  .brief-ai-row label {
+    color: var(--text-secondary);
+    font-size: 10.5px;
+    text-transform: uppercase;
+  }
+  .brief-ai-row input {
+    background: var(--metal-900);
+    border: 1px solid var(--metal-700);
+    color: var(--metal-100);
+    padding: 5px 8px;
+    font-family: var(--font-data);
+    font-size: 11px;
+    width: 100%;
+  }
+  .brief-ai-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .brief-ai-note {
+    color: var(--text-secondary);
+    font-size: 10px;
+  }
   .export-bar {
     display: flex;
     gap: 8px;
@@ -1666,7 +1752,42 @@
                 <button id="export-md-btn" class="btn-ghost" type="button" title="Copy the Markdown Evidence Card to clipboard">COPY MARKDOWN</button>
                 <button id="export-json-btn" class="btn-ghost" type="button" title="Copy the raw immutable Scorecard JSON to clipboard">COPY JSON</button>
               </div>
+              <div id="pf-brief-card" class="pf-brief-card chamfer-box hidden">
+                <div class="pf-brief-head">
+                  <span class="pf-brief-title">PLAIN-ENGLISH BRIEF</span>
+                  <span style="display:flex;align-items:center;gap:6px;">
+                    <span id="pf-brief-badge" class="pf-brief-badge">DETERMINISTIC</span>
+                    <button id="pf-brief-close" class="btn-ghost" type="button" aria-label="Close brief">×</button>
+                  </span>
+                </div>
+                <div id="pf-brief-body" class="pf-brief-body"></div>
+                <div id="pf-brief-meta" class="pf-brief-meta"></div>
+              </div>
+              <div id="brief-ai-popover" class="brief-ai-popover chamfer-box hidden">
+                <div class="brief-ai-row">
+                  <label for="brief-ai-url">LLM Endpoint</label>
+                  <input id="brief-ai-url" type="url" placeholder="http://127.0.0.1:11434/v1/chat/completions" autocomplete="off" />
+                </div>
+                <div class="brief-ai-row">
+                  <label for="brief-ai-model">Model</label>
+                  <input id="brief-ai-model" type="text" placeholder="llama3.2" autocomplete="off" />
+                </div>
+                <div class="brief-ai-row">
+                  <label for="brief-ai-key">API Key (opt)</label>
+                  <input id="brief-ai-key" type="password" placeholder="Optional Bearer token (in-memory only)" autocomplete="off" />
+                </div>
+                <div class="brief-ai-actions">
+                  <span class="brief-ai-note">Session-only in browser memory · never written to disk</span>
+                  <span style="display:flex;gap:6px;flex-wrap:wrap;">
+                    <button id="brief-ai-ollama" class="btn-ghost" type="button">OLLAMA LOCAL</button>
+                    <button id="brief-ai-clear" class="btn-ghost" type="button">CLEAR</button>
+                    <button id="brief-ai-apply" class="btn-chamfer btn-sm" type="button">SAVE &amp; EXPLAIN</button>
+                  </span>
+                </div>
+              </div>
               <div class="action-pair">
+                <button id="pf-brief-btn" class="btn-chamfer" type="button" disabled title="Explain what this repository is and does in plain English">BRIEF (WHAT IS THIS?)</button>
+                <button id="brief-ai-cfg-btn" class="btn-ghost" type="button" title="Configure optional AI endpoint for plain-English Brief (Ollama or OpenAI-compatible)">AI BRIEF ⚙</button>
                 <button id="run-btn" class="btn-chamfer btn-primary" type="button" disabled>VERIFY (SCORECARD)</button>
                 <button id="try-btn" class="btn-chamfer" type="button" disabled>START TRY SESSION</button>
               </div>
@@ -1861,6 +1982,21 @@ const rfToastDismissBtn = document.getElementById('rf-toast-dismiss-btn');
 const kvBodyEl = document.querySelector('#kv-table tbody');
 const runBtnEl = document.getElementById('run-btn');
 const tryBtnEl = document.getElementById('try-btn');
+const pfBriefBtn = document.getElementById('pf-brief-btn');
+const pfBriefCardEl = document.getElementById('pf-brief-card');
+const pfBriefBadgeEl = document.getElementById('pf-brief-badge');
+const pfBriefBodyEl = document.getElementById('pf-brief-body');
+const pfBriefMetaEl = document.getElementById('pf-brief-meta');
+const pfBriefCloseBtn = document.getElementById('pf-brief-close');
+const briefAiCfgBtn = document.getElementById('brief-ai-cfg-btn');
+const briefAiPopoverEl = document.getElementById('brief-ai-popover');
+const briefAiUrlEl = document.getElementById('brief-ai-url');
+const briefAiModelEl = document.getElementById('brief-ai-model');
+const briefAiKeyEl = document.getElementById('brief-ai-key');
+const briefAiOllamaBtn = document.getElementById('brief-ai-ollama');
+const briefAiClearBtn = document.getElementById('brief-ai-clear');
+const briefAiApplyBtn = document.getElementById('brief-ai-apply');
+const AI_BRIEF_CFG = { llm_url: '', model: '', api_key: '' };
 const exportBarEl = document.getElementById('export-bar');
 const exportHtmlBtn = document.getElementById('export-html-btn');
 const exportMdBtn = document.getElementById('export-md-btn');
@@ -2323,10 +2459,14 @@ async function runRepoBrief(opts = {}) {
   fmBriefBtn.textContent = 'SCANNING...';
   if (!silent) startOpStatus('Inspecting README & package metadata...');
   try {
+    const tryBriefPayload = { session_id: ACTIVE_SESSION.session_id };
+    if (AI_BRIEF_CFG.llm_url) tryBriefPayload.llm_url = AI_BRIEF_CFG.llm_url;
+    if (AI_BRIEF_CFG.model) tryBriefPayload.model = AI_BRIEF_CFG.model;
+    if (AI_BRIEF_CFG.api_key) tryBriefPayload.api_key = AI_BRIEF_CFG.api_key;
     const res = await fetch('/api/try/brief', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ session_id: ACTIVE_SESSION.session_id })
+      body: JSON.stringify(tryBriefPayload)
     });
     if (!res.ok) {
       const err = await res.text();
@@ -2340,8 +2480,8 @@ async function runRepoBrief(opts = {}) {
     renderRepoActionsBar(b.suggested_commands || []);
     if (!silent) {
       const lines = [
-        `[REPO ACTIONS] ${b.manifest_id}${b.ai_assisted ? ' (AI-ASSISTED: ' + (b.ai_provider || 'llm') + ')' : ' (DETERMINISTIC LOCAL)'}`,
-        `SUMMARY   : ${b.summary}`,
+        `[REPO BRIEF & ACTIONS] ${b.manifest_id}${b.ai_assisted ? ' (AI-EXPLAINED: ' + (b.ai_provider || 'llm') + ')' : ' (DETERMINISTIC)'}`,
+        `WHAT IT IS: ${b.plain_english || b.summary}`,
         `STACK     : ${(b.detected_stack || []).join(', ') || 'unknown'}`,
         `SOURCES   : ${(b.source_files || []).join(', ') || 'manifest metadata'}`,
         `COMMANDS  : ${(b.suggested_commands || []).join('  |  ')}  (clickable in REPO ACTIONS bar below)`,
@@ -2629,7 +2769,7 @@ function selectManifest(id) {
   activeIndEl.textContent = id;
   setHeaderActiveRepo(m.manifest_id);
   kvBodyEl.innerHTML = `
-    <tr><td>Summary</td><td>${escHtml(m.notes || 'No summary in manifest')}</td></tr>
+    <tr><td>What It Is</td><td>${escHtml(m.notes || 'No description in manifest')}</td></tr>
     <tr><td>Repository</td><td><div class="repo-url-cell"><button id="copy-clone-btn" class="copy-clone-btn" type="button" title="Click to copy: git clone ${escHtml(m.repo_url.endsWith('.git') ? m.repo_url : m.repo_url + '.git')}"><span>${escHtml(m.repo_url.endsWith('.git') ? m.repo_url : m.repo_url + '.git')}</span><span id="copy-clone-badge" class="copy-clone-badge">COPY CLONE</span></button><a class="repo-link" href="${escHtml(m.repo_url)}" target="_blank" rel="noopener noreferrer" title="Open repository in browser">OPEN ↗</a></div></td></tr>
     <tr><td>Adapter</td><td>${escHtml(m.adapter)}</td></tr>
     <tr><td>Commit SHA</td><td>${escHtml(m.commit_sha)}</td></tr>
@@ -2640,6 +2780,8 @@ function selectManifest(id) {
     <tr><td>Dependencies</td><td id="deps-live-cell" class="${(m.preflight_binaries || []).length ? 'deps-val-cyan' : ''}">${escHtml((m.preflight_binaries || []).join(', ') || 'none')}</td></tr>
     <tr><td>Budget Cap</td><td>$${Number(m.budget_cap_usd).toFixed(2)} USD</td></tr>
   `;
+  pfBriefBtn.disabled = false;
+  pfBriefCardEl.classList.add('hidden');
   runBtnEl.disabled = false;
   tryBtnEl.disabled = false;
   cloneBtnEl.disabled = false;
@@ -2685,6 +2827,79 @@ async function ackActive(id) {
   renderGrid();
 }
 
+async function runPreflightBrief() {
+  if (!ACTIVE_ID) return;
+  const targetId = ACTIVE_ID;
+  const started = Date.now();
+  pfBriefBtn.disabled = true;
+  pfBriefBtn.textContent = 'EXPLAINING...';
+  startPfStatus(`Building plain-English Brief for ${targetId}...`);
+  try {
+    const payload = { manifest_id: targetId };
+    if (AI_BRIEF_CFG.llm_url) payload.llm_url = AI_BRIEF_CFG.llm_url;
+    if (AI_BRIEF_CFG.model) payload.model = AI_BRIEF_CFG.model;
+    if (AI_BRIEF_CFG.api_key) payload.api_key = AI_BRIEF_CFG.api_key;
+    const res = await fetch('/api/brief', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const elapsed = Date.now() - started;
+    if (!res.ok) {
+      const err = await res.text();
+      finishPfStatus('err', `BRIEF ERROR · HTTP ${res.status}`, elapsed);
+      pfBriefCardEl.classList.remove('hidden');
+      pfBriefBadgeEl.className = 'pf-brief-badge';
+      pfBriefBadgeEl.textContent = 'ERROR';
+      pfBriefBodyEl.textContent = err || `HTTP ${res.status}`;
+      pfBriefMetaEl.textContent = '';
+      return;
+    }
+    const b = await res.json();
+    pfBriefCardEl.classList.remove('hidden');
+    pfBriefBadgeEl.className = 'pf-brief-badge' + (b.ai_assisted ? ' ai-on' : '');
+    pfBriefBadgeEl.textContent = b.ai_assisted
+      ? `AI-EXPLAINED (${b.ai_provider || 'llm'})`
+      : 'DETERMINISTIC';
+    pfBriefBodyEl.textContent = b.plain_english || b.summary || 'No description available.';
+    const sources = (b.source_files || []).join(', ') || 'signed manifest metadata';
+    const stack = (b.detected_stack || []).join(', ') || 'unknown';
+    pfBriefMetaEl.textContent = `Sources: ${sources} · Stack: ${stack}`;
+    finishPfStatus('ok', `BRIEF READY · ${b.ai_assisted ? 'AI-EXPLAINED' : 'DETERMINISTIC'}`, elapsed);
+  } catch (e) {
+    finishPfStatus('err', 'BRIEF ERROR · network exception', Date.now() - started);
+  } finally {
+    pfBriefBtn.disabled = !ACTIVE_ID;
+    pfBriefBtn.textContent = 'BRIEF (WHAT IS THIS?)';
+  }
+}
+
+pfBriefBtn.addEventListener('click', runPreflightBrief);
+pfBriefCloseBtn.addEventListener('click', () => pfBriefCardEl.classList.add('hidden'));
+briefAiCfgBtn.addEventListener('click', () => briefAiPopoverEl.classList.toggle('hidden'));
+briefAiOllamaBtn.addEventListener('click', () => {
+  briefAiUrlEl.value = 'http://127.0.0.1:11434/v1/chat/completions';
+  if (!briefAiModelEl.value.trim()) briefAiModelEl.value = 'llama3.2';
+});
+briefAiClearBtn.addEventListener('click', () => {
+  AI_BRIEF_CFG.llm_url = '';
+  AI_BRIEF_CFG.model = '';
+  AI_BRIEF_CFG.api_key = '';
+  briefAiUrlEl.value = '';
+  briefAiModelEl.value = '';
+  briefAiKeyEl.value = '';
+  briefAiCfgBtn.textContent = 'AI BRIEF ⚙';
+  briefAiPopoverEl.classList.add('hidden');
+});
+briefAiApplyBtn.addEventListener('click', () => {
+  AI_BRIEF_CFG.llm_url = briefAiUrlEl.value.trim();
+  AI_BRIEF_CFG.model = briefAiModelEl.value.trim();
+  AI_BRIEF_CFG.api_key = briefAiKeyEl.value.trim();
+  briefAiCfgBtn.textContent = AI_BRIEF_CFG.llm_url ? 'AI BRIEF ●' : 'AI BRIEF ⚙';
+  briefAiPopoverEl.classList.add('hidden');
+  if (ACTIVE_ID) runPreflightBrief();
+});
+
 runBtnEl.addEventListener('click', async () => {
   if (!ACTIVE_ID) return;
   const targetId = ACTIVE_ID;
@@ -2721,7 +2936,10 @@ runBtnEl.addEventListener('click', async () => {
     finishPfStatus(pfKind, `VERIFY ${d.verdict} · ${gradeLabel}`, elapsed);
     if (vUp === 'FAIL_PREFLIGHT') probeManifestDeps(targetId);
     consoleEl.className = 'console-well chamfer-box ' + (d.verdict || '');
+    const activeM = MANIFESTS.find(x => x.manifest_id === targetId);
+    const whatItIs = d.repo_description || (activeM && activeM.notes) || '';
     consoleEl.textContent =
+      (whatItIs ? `WHAT IT IS      : ${whatItIs}\n` : '') +
       `VERDICT         : ${d.verdict}   |   ${gradeLabel}\n` +
       `RUBRIC          : Setup ${r.setup_friction}/25 · OS ${r.cross_platform_parity}/20 · Egress ${r.egress_hygiene}/25 · Cost ${r.cost_transparency}/15 · Teardown ${r.clean_teardown}/15\n` +
       `HOST OS/ARCH    : ${d.host_os_arch || 'unknown'}\n` +
@@ -3366,6 +3584,7 @@ function buildScorecardHtml(d) {
     `<div class="badge">${escHtml(d.verdict)} · ${gradeBadge}</div>` +
     `<table><tbody>` +
     `<tr><th>Repository</th><td>${title}</td></tr>` +
+    (d.repo_description ? `<tr><th>What It Is</th><td>${escHtml(d.repo_description)}</td></tr>` : '') +
     `<tr><th>Commit SHA</th><td>${escHtml(d.repo_commit_sha || d.commit_sha || '')}</td></tr>` +
     `<tr><th>Manifest SHA-256</th><td>${escHtml(d.manifest_sha256 || '')}</td></tr>` +
     `<tr><th>Host OS/Arch</th><td>${escHtml(d.host_os_arch || '')}</td></tr>` +
@@ -3393,6 +3612,7 @@ function buildScorecardMarkdown(d) {
   const disclosure = d.disclosure || 'Deterministic sandbox verification harness (AI-assisted development disclosure).';
   return (
     `# Evidence Card — \`${d.manifest_id || ''}\`\n\n` +
+    (d.repo_description ? `- **What It Is:** ${d.repo_description}\n` : '') +
     `- **Verdict:** \`${d.verdict || ''}\` · **Grade:** \`${r.grade || '?'}\` (\`${r.total ?? 0}/100\`)\n` +
     `- **Rubric Breakdown:** Setup \`${r.setup_friction ?? 0}/25\` · OS Parity \`${r.cross_platform_parity ?? 0}/20\` · Egress \`${r.egress_hygiene ?? 0}/25\` · Cost \`${r.cost_transparency ?? 0}/15\` · Teardown \`${r.clean_teardown ?? 0}/15\`\n` +
     `- **Commit SHA:** \`${d.repo_commit_sha || ''}\`\n` +

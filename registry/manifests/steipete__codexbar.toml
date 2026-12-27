@@ -14,4 +14,4 @@ budget_cap_usd = 0.00
 preflight_binaries = ["git", "swift"]
 provision_cmd = ['sh', '-c', 'git init -q && git fetch --depth 1 https://github.com/steipete/CodexBar.git 06f88a153c17a51336d5daf19b4adb0e156c7881 && git checkout -q FETCH_HEAD']
 smoke_probe_cmd = ['sh', '-c', 'test "$(git rev-parse HEAD)" = "06f88a153c17a51336d5daf19b4adb0e156c7881" && test -n "$(ls -A)"']
-notes = "macOS-only menu bar tracker; cross-platform UNSUPPORTED_OS gate test"
+notes = "macOS menu bar utility that tracks live Codex and AI coding-assistant usage and rate limits"

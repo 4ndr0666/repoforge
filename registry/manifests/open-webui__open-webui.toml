@@ -14,4 +14,4 @@ budget_cap_usd = 0.25
 preflight_binaries = ["git", "podman|docker"]
 provision_cmd = ['sh', '-c', 'git init -q && git fetch --depth 1 https://github.com/open-webui/open-webui.git f8e9e6cef585b4bb83029d717ac4bef47ddb2a28 && git checkout -q FETCH_HEAD']
 smoke_probe_cmd = ['sh', '-c', 'test "$(git rev-parse HEAD)" = "f8e9e6cef585b4bb83029d717ac4bef47ddb2a28" && test -f Dockerfile']
-notes = "Containerized AI web UI; tests podman|docker preflight, Dockerfile recipe, OPENAI_API_KEY disclosure, and $0.25 cap"
+notes = "Self-hosted ChatGPT-style web interface for running local Ollama models and OpenAI-compatible AI APIs"

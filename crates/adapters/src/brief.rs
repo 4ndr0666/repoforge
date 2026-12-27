@@ -6,11 +6,23 @@ use std::time::Duration;
 
 const MAX_BRIEF_READ_BYTES: usize = 65_536;
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LlmBriefConfig {
+    #[serde(default)]
+    pub llm_url: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub api_key: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RepoBrief {
     pub manifest_id: String,
     pub repo_url: String,
     pub summary: String,
+    #[serde(default)]
+    pub plain_english: String,
     pub detected_stack: Vec<String>,
     pub suggested_commands: Vec<String>,
     pub source_files: Vec<String>,
@@ -278,22 +290,29 @@ pub fn extract_local_brief(manifest: &RepoManifest, work_dir: &Path) -> RepoBrie
         suggested_commands.push("ls -la".to_string());
     }
 
+    let manifest_note = manifest
+        .notes
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let summary = pkg_desc
-        .or(readme_desc)
-        .or_else(|| {
-            manifest
-                .notes
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-        })
+        .clone()
+        .or_else(|| readme_desc.clone())
+        .or_else(|| manifest_note.clone())
         .unwrap_or_else(|| format!("{} ({:?})", manifest.name, manifest.adapter));
+    let plain_english = build_plain_english(
+        &manifest.name,
+        manifest_note.as_deref(),
+        pkg_desc.as_deref(),
+        readme_desc.as_deref(),
+    );
 
     RepoBrief {
         manifest_id: manifest.id.clone(),
         repo_url: manifest.repo_url.clone(),
         summary,
+        plain_english,
         detected_stack,
         suggested_commands,
         source_files,
@@ -335,42 +354,221 @@ fn extract_llm_brief_content(resp: &serde_json::Value) -> Option<String> {
     None
 }
 
+fn build_plain_english(
+    name: &str,
+    manifest_note: Option<&str>,
+    pkg_desc: Option<&str>,
+    readme_desc: Option<&str>,
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for candidate in [manifest_note, pkg_desc, readme_desc].into_iter().flatten() {
+        let trimmed = candidate.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        let already_covered = parts.iter().any(|existing| {
+            let ex = existing.to_ascii_lowercase();
+            ex.contains(&lower) || lower.contains(&ex)
+        });
+        if !already_covered {
+            let sentence = if trimmed.ends_with(['.', '!', '?']) {
+                trimmed.to_string()
+            } else {
+                format!("{trimmed}.")
+            };
+            parts.push(sentence);
+        }
+    }
+    if parts.is_empty() {
+        format!("{name} is an open-source repository tracked in RepoForge.")
+    } else {
+        truncate_chars(&parts.join(" "), 520)
+    }
+}
+
+fn pinned_github_raw_readme_url(repo_url: &str, commit_sha: &str) -> Option<String> {
+    if commit_sha.len() != 40 || !commit_sha.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let rest = repo_url
+        .trim()
+        .strip_prefix("https://github.com/")
+        .map(|s| s.trim_end_matches('/').trim_end_matches(".git"))?;
+    let mut parts = rest.split('/');
+    let owner = parts.next()?;
+    let repo = parts.next()?;
+    if parts.next().is_some() || owner.is_empty() || repo.is_empty() {
+        return None;
+    }
+    let valid_seg = |s: &str| {
+        s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    if !valid_seg(owner) || !valid_seg(repo) {
+        return None;
+    }
+    Some(format!(
+        "https://raw.githubusercontent.com/{owner}/{repo}/{commit_sha}/README.md"
+    ))
+}
+
+async fn fetch_pinned_github_readme(manifest: &RepoManifest) -> Option<String> {
+    use std::process::Stdio;
+    let url = pinned_github_raw_readme_url(&manifest.repo_url, &manifest.commit_sha)?;
+    let mut cmd = tokio::process::Command::new("curl");
+    cmd.arg("-fsSL")
+        .arg("--max-time")
+        .arg("5")
+        .arg("--max-filesize")
+        .arg("65536")
+        .arg("--proto")
+        .arg("=https")
+        .arg(&url)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let out = tokio::time::timeout(Duration::from_secs(6), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !out.status.success() || out.stdout.is_empty() {
+        return None;
+    }
+    let slice = if out.stdout.len() > MAX_BRIEF_READ_BYTES {
+        &out.stdout[..MAX_BRIEF_READ_BYTES]
+    } else {
+        &out.stdout[..]
+    };
+    Some(String::from_utf8_lossy(slice).into_owned())
+}
+
 /// Runs deterministic local extraction first, and if `REPOFORGE_LLM_URL` is
 /// explicitly configured in the host environment (e.g. local Ollama or an
 /// OpenAI-compatible `/v1/chat/completions` endpoint), asks it to refine the
 /// brief with a hard 12-second timeout. Always fails safely back to the
 /// deterministic local brief when unconfigured or unreachable.
 pub async fn generate_repo_brief(manifest: &RepoManifest, work_dir: &Path) -> RepoBrief {
+    generate_repo_brief_with_config(manifest, Some(work_dir), None).await
+}
+
+/// Generates a plain-English `RepoBrief` from an optional local sandbox `work_dir`
+/// (falling back to manifest metadata + pinned-SHA README when pre-flight) and
+/// optionally refines it via an LLM override or `REPOFORGE_LLM_URL` env config.
+pub async fn generate_repo_brief_with_config(
+    manifest: &RepoManifest,
+    work_dir: Option<&Path>,
+    llm_override: Option<&LlmBriefConfig>,
+) -> RepoBrief {
     use std::process::Stdio;
     use tokio::io::AsyncWriteExt;
 
-    let mut brief = extract_local_brief(manifest, work_dir);
-    let Ok(llm_url) = std::env::var("REPOFORGE_LLM_URL") else {
+    let mut readme_excerpt: Option<String> = None;
+    let mut brief = if let Some(dir) = work_dir.filter(|d| d.exists()) {
+        for readme_name in ["README.md", "readme.md", "README.MD", "README"] {
+            let rpath = dir.join(readme_name);
+            if rpath.is_file() {
+                if let Some(raw) = read_capped_utf8(&rpath) {
+                    readme_excerpt = Some(truncate_chars(&raw, 2400));
+                }
+                break;
+            }
+        }
+        extract_local_brief(manifest, dir)
+    } else {
+        let mut source_files: Vec<String> = Vec::new();
+        let mut readme_desc: Option<String> = None;
+        if let Some(raw) = fetch_pinned_github_readme(manifest).await {
+            source_files.push("README.md (pinned SHA)".to_string());
+            readme_desc = extract_readme_lead(&raw);
+            readme_excerpt = Some(truncate_chars(&raw, 2400));
+        }
+        let manifest_note = manifest
+            .notes
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let summary = manifest_note
+            .clone()
+            .or_else(|| readme_desc.clone())
+            .unwrap_or_else(|| format!("{} ({:?})", manifest.name, manifest.adapter));
+        let plain_english = build_plain_english(
+            &manifest.name,
+            manifest_note.as_deref(),
+            None,
+            readme_desc.as_deref(),
+        );
+        RepoBrief {
+            manifest_id: manifest.id.clone(),
+            repo_url: manifest.repo_url.clone(),
+            summary,
+            plain_english,
+            detected_stack: vec![format!("adapter:{:?}", manifest.adapter)],
+            suggested_commands: vec![],
+            source_files,
+            ai_assisted: false,
+            ai_provider: None,
+        }
+    };
+
+    let resolved_url = llm_override
+        .and_then(|c| c.llm_url.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            std::env::var("REPOFORGE_LLM_URL")
+                .ok()
+                .map(|s| s.trim().to_string())
+        });
+    let Some(llm_url) = resolved_url else {
         return brief;
     };
-    let llm_url = llm_url.trim().to_string();
     if !validate_llm_url(&llm_url) {
         return brief;
     }
 
-    let model = std::env::var("REPOFORGE_LLM_MODEL")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
+    let model = llm_override
+        .and_then(|c| c.model.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            std::env::var("REPOFORGE_LLM_MODEL")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
         .unwrap_or_else(|| "llama3.2".to_string());
-    let api_key = std::env::var("REPOFORGE_LLM_API_KEY").ok();
+    let api_key = llm_override
+        .and_then(|c| c.api_key.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| std::env::var("REPOFORGE_LLM_API_KEY").ok());
+
+    let prompt_context = serde_json::json!({
+        "manifest_id": brief.manifest_id,
+        "name": manifest.name,
+        "repo_url": brief.repo_url,
+        "manifest_description": manifest.notes,
+        "detected_stack": brief.detected_stack,
+        "readme_excerpt": readme_excerpt,
+    });
 
     let context_payload = serde_json::json!({
         "model": model,
-        "temperature": 0.1,
-        "max_tokens": 120,
+        "temperature": 0.2,
+        "max_tokens": 320,
         "messages": [
             {
                 "role": "system",
-                "content": "Summarize the repository in one concise, factual sentence (<= 200 chars) grounded strictly in the provided metadata. Do not invent capabilities."
+                "content": "Explain this open-source repository in 2 to 4 clear, plain-English sentences for a normal user: what it is, what problem it solves, and what someone can do with it. Ground every claim strictly in the provided metadata and README excerpt; do not invent capabilities."
             },
             {
                 "role": "user",
-                "content": serde_json::to_string(&brief).unwrap_or_default()
+                "content": prompt_context.to_string()
             }
         ]
     });
@@ -422,6 +620,7 @@ pub async fn generate_repo_brief(manifest: &RepoManifest, work_dir: &Path) -> Re
         if out.status.success() {
             if let Ok(resp) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
                 if let Some(cleaned) = extract_llm_brief_content(&resp) {
+                    brief.plain_english = truncate_chars(&cleaned, 900);
                     brief.summary = truncate_chars(&cleaned, 220);
                     brief.ai_assisted = true;
                     brief.ai_provider = Some(model);
@@ -655,5 +854,48 @@ os_matrix = ["linux", "macos", "windows"]
 
         let missing = serde_json::json!({ "ok": true });
         assert_eq!(extract_llm_brief_content(&missing), None);
+    }
+
+    #[test]
+    fn build_plain_english_merges_product_note_and_readme_without_duplication() {
+        let merged = build_plain_english(
+            "ripgrep",
+            Some("Fast recursive command-line text search tool"),
+            None,
+            Some("ripgrep recursively searches directories for a regex pattern while respecting .gitignore."),
+        );
+        assert!(merged.contains("Fast recursive command-line text search tool."));
+        assert!(merged.contains("respecting .gitignore."));
+
+        let dedup = build_plain_english(
+            "zod",
+            Some("TypeScript-first schema validation library"),
+            Some("TypeScript-first schema validation library"),
+            None,
+        );
+        assert_eq!(dedup, "TypeScript-first schema validation library.");
+    }
+
+    #[test]
+    fn pinned_github_raw_readme_url_requires_github_https_and_40_hex_sha() {
+        assert_eq!(
+            pinned_github_raw_readme_url(
+                "https://github.com/burntsushi/ripgrep",
+                "1234567890abcdef1234567890abcdef12345678",
+            )
+            .as_deref(),
+            Some("https://raw.githubusercontent.com/burntsushi/ripgrep/1234567890abcdef1234567890abcdef12345678/README.md")
+        );
+        assert_eq!(
+            pinned_github_raw_readme_url("https://github.com/burntsushi/ripgrep", "main"),
+            None
+        );
+        assert_eq!(
+            pinned_github_raw_readme_url(
+                "https://gitlab.com/foo/bar",
+                "1234567890abcdef1234567890abcdef12345678",
+            ),
+            None
+        );
     }
 }

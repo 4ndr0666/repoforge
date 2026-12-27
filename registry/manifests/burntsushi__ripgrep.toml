@@ -14,4 +14,4 @@ budget_cap_usd = 0.00
 preflight_binaries = ["git", "cargo", "rustc"]
 provision_cmd = ['sh', '-c', 'git init -q && git fetch --depth 1 https://github.com/BurntSushi/ripgrep.git 3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f && git checkout -q FETCH_HEAD']
 smoke_probe_cmd = ['sh', '-c', 'test "$(git rev-parse HEAD)" = "3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f" && test -f Cargo.toml']
-notes = "Pure Rust CLI workspace; tests isolated CARGO_HOME/CARGO_TARGET_DIR and host RUSTUP_HOME reuse"
+notes = "Blazing-fast recursive command-line text search tool that automatically respects .gitignore rules"

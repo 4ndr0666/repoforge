@@ -14,4 +14,4 @@ budget_cap_usd = 0.00
 preflight_binaries = ["git", "node", "npm"]
 provision_cmd = ['sh', '-c', 'git init -q && git fetch --depth 1 https://github.com/sindresorhus/ky.git 1feef4d0774c3704a5bf1e36f3c9f4e10367b72a && git checkout -q FETCH_HEAD']
 smoke_probe_cmd = ['sh', '-c', 'test "$(git rev-parse HEAD)" = "1feef4d0774c3704a5bf1e36f3c9f4e10367b72a" && test -f package.json']
-notes = "Modern ESM Node.js package without lockfile; tests npm install fallback and isolated NPM_CONFIG_CACHE"
+notes = "Tiny, modern JavaScript/TypeScript HTTP client built on the browser Fetch API with retries and timeouts"

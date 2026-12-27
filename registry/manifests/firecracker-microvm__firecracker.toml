@@ -14,4 +14,4 @@ budget_cap_usd = 0.00
 preflight_binaries = ["git", "cargo", "rustc"]
 provision_cmd = ['sh', '-c', 'git init -q && git fetch --depth 1 https://github.com/firecracker-microvm/firecracker.git 9b58cc993068cdf84ca0b1263badfdb3a022c575 && git checkout -q FETCH_HEAD']
 smoke_probe_cmd = ['sh', '-c', 'test "$(git rev-parse HEAD)" = "9b58cc993068cdf84ca0b1263badfdb3a022c575" && test -f Cargo.toml']
-notes = "Linux-only KVM microVM VMM; tests Linux-only os_matrix pass on Linux and UNSUPPORTED_OS on macOS/Windows"
+notes = "Lightweight open-source Linux KVM microVM hypervisor built by AWS for secure serverless workloads"

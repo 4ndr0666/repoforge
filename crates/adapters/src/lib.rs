@@ -848,6 +848,12 @@ pub async fn execute_manifest_with_active(
         Scorecard {
             schema_version: SCORECARD_SCHEMA_VERSION.to_string(),
             manifest_id: manifest.id.clone(),
+            repo_description: manifest
+                .notes
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
             manifest_sha256: manifest_sha.clone(),
             repo_commit_sha: manifest.commit_sha.clone(),
             host_os_arch: HostOs::os_arch_string(),

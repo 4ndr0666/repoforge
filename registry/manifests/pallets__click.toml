@@ -14,4 +14,4 @@ budget_cap_usd = 0.00
 preflight_binaries = ["git", "python3", "uv"]
 provision_cmd = ['sh', '-c', 'git init -q && git fetch --depth 1 https://github.com/pallets/click.git 656c391b60c93f2cb052967f7e9c66a8d678900d && git checkout -q FETCH_HEAD']
 smoke_probe_cmd = ['sh', '-c', 'test "$(git rev-parse HEAD)" = "656c391b60c93f2cb052967f7e9c66a8d678900d" && test -f pyproject.toml']
-notes = "Pure Python pyproject.toml package; tests ensurepip-free uv venv install and pytest execution"
+notes = "Composable Python framework for building clean, nested command-line interfaces with automatic help pages"

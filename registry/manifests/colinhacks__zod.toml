@@ -14,4 +14,4 @@ budget_cap_usd = 0.00
 preflight_binaries = ["git", "node", "npm"]
 provision_cmd = ['sh', '-c', 'git init -q && git fetch --depth 1 https://github.com/colinhacks/zod.git 9758cb66f47e82328f80ca59974dad0707f9ed48 && git checkout -q FETCH_HEAD']
 smoke_probe_cmd = ['sh', '-c', 'test "$(git rev-parse HEAD)" = "9758cb66f47e82328f80ca59974dad0707f9ed48" && test -f package.json']
-notes = "TypeScript pnpm-lock.yaml monorepo; tests pnpm/npm fallback recipe detection and vitest suite"
+notes = "TypeScript-first schema declaration and runtime data validation library with static type inference"
