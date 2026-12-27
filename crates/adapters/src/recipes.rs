@@ -59,9 +59,11 @@ fn resolve_host_rustup_home() -> Option<PathBuf> {
             return Some(p);
         }
     }
-    let sys = PathBuf::from("/usr/local/rustup");
-    if sys.is_dir() {
-        return Some(sys);
+    for sys in ["/usr/local/rustup", "/opt/rustup"] {
+        let p = PathBuf::from(sys);
+        if p.is_dir() {
+            return Some(p);
+        }
     }
     None
 }
@@ -384,6 +386,11 @@ fn detect_pyproject_test_meta(
 }
 
 fn detect_python_recipe(work_dir: &Path) -> Option<(RecipeKind, &'static str, String)> {
+    let venv_var = if cfg!(windows) {
+        "%VIRTUAL_ENV%"
+    } else {
+        "$VIRTUAL_ENV"
+    };
     let pyproject = work_dir.join("pyproject.toml");
     if pyproject.is_file() {
         let (extras, dep_groups, needs_asyncio) = detect_pyproject_test_meta(&pyproject);
@@ -405,15 +412,14 @@ fn detect_python_recipe(work_dir: &Path) -> Option<(RecipeKind, &'static str, St
             RecipeKind::Python,
             "uv pip install (Python)",
             format!(
-                "uv venv --clear \"$VIRTUAL_ENV\" && uv pip install -e {target}{group_flags} {extra_pkgs}"
+                "uv venv --clear \"{venv_var}\" && uv pip install -e {target}{group_flags} {extra_pkgs}"
             ),
         ))
     } else if work_dir.join("requirements.txt").is_file() {
         Some((
             RecipeKind::Python,
             "uv pip install (requirements.txt)",
-            "uv venv --clear \"$VIRTUAL_ENV\" && uv pip install -r requirements.txt pytest"
-                .to_string(),
+            format!("uv venv --clear \"{venv_var}\" && uv pip install -r requirements.txt pytest"),
         ))
     } else {
         None
@@ -463,16 +469,26 @@ fn detect_node_recipe(work_dir: &Path) -> Option<(RecipeKind, &'static str, Stri
         return None;
     }
     if work_dir.join("pnpm-lock.yaml").is_file() {
+        let cmd = if cfg!(windows) {
+            "where pnpm >nul 2>nul & if not errorlevel 1 (call pnpm install --frozen-lockfile) else (where npx >nul 2>nul & if not errorlevel 1 (call npx --yes pnpm@9 install --frozen-lockfile) else (call npm install --no-audit --no-fund))"
+        } else {
+            "if command -v pnpm >/dev/null 2>&1; then pnpm install --frozen-lockfile; elif command -v npx >/dev/null 2>&1; then npx --yes pnpm@9 install --frozen-lockfile; else npm install --no-audit --no-fund; fi"
+        };
         Some((
             RecipeKind::Node,
             "pnpm/npm install (Node.js)",
-            "if command -v pnpm >/dev/null 2>&1; then pnpm install --frozen-lockfile; elif command -v npx >/dev/null 2>&1; then npx --yes pnpm@9 install --frozen-lockfile; else npm install --no-audit --no-fund; fi".to_string(),
+            cmd.to_string(),
         ))
     } else if work_dir.join("yarn.lock").is_file() {
+        let cmd = if cfg!(windows) {
+            "where yarn >nul 2>nul & if not errorlevel 1 (call yarn install --frozen-lockfile) else (where npx >nul 2>nul & if not errorlevel 1 (call npx --yes yarn@1 install --frozen-lockfile) else (call npm install --no-audit --no-fund))"
+        } else {
+            "if command -v yarn >/dev/null 2>&1; then yarn install --frozen-lockfile; elif command -v npx >/dev/null 2>&1; then npx --yes yarn@1 install --frozen-lockfile; else npm install --no-audit --no-fund; fi"
+        };
         Some((
             RecipeKind::Node,
             "yarn/npm install (Node.js)",
-            "if command -v yarn >/dev/null 2>&1; then yarn install --frozen-lockfile; elif command -v npx >/dev/null 2>&1; then npx --yes yarn@1 install --frozen-lockfile; else npm install --no-audit --no-fund; fi".to_string(),
+            cmd.to_string(),
         ))
     } else if work_dir.join("package-lock.json").is_file() {
         Some((
@@ -521,10 +537,15 @@ fn detect_container_recipe(work_dir: &Path) -> Option<(RecipeKind, &'static str,
         || work_dir.join("docker-compose.yaml").is_file()
         || work_dir.join("compose.yaml").is_file()
     {
+        let cmd = if cfg!(windows) {
+            "dir /b Dockerfile* *compose* 2>nul & echo Container files ready; run podman/docker build in sandbox terminal."
+        } else {
+            "ls -la Dockerfile* *compose* 2>/dev/null; echo 'Container files ready; run podman/docker build in sandbox terminal.'"
+        };
         Some((
             RecipeKind::Container,
             "container inspect (Podman/Docker)",
-            "ls -la Dockerfile* *compose* 2>/dev/null; echo 'Container files ready; run podman/docker build in sandbox terminal.'".to_string(),
+            cmd.to_string(),
         ))
     } else {
         None
@@ -644,6 +665,21 @@ impl LiveTrySession {
         state_dir: &Path,
         host_os: HostOs,
     ) -> Result<Self, String> {
+        Self::start_with_active(
+            manifest,
+            state_dir,
+            host_os,
+            &std::collections::BTreeSet::new(),
+        )
+        .await
+    }
+
+    pub async fn start_with_active(
+        manifest: &RepoManifest,
+        state_dir: &Path,
+        host_os: HostOs,
+        active_session_ids: &std::collections::BTreeSet<String>,
+    ) -> Result<Self, String> {
         if let Err(v) = manifest.check_platform_gate(host_os) {
             return Err(format!(
                 "{v}: host OS {host_os:?} is not supported by {}",
@@ -665,7 +701,7 @@ impl LiveTrySession {
                 }
                 Ok(None) => {}
                 Err(reason) => {
-                    if matches!(bin.as_str(), "uv" | "zig" | "yt-dlp" | "whisper") {
+                    if crate::provisioner::is_auto_bootstrap_bin(bin) {
                         missing.push(format!("{bin} (auto-bootstrap failed: {reason})"));
                     } else {
                         missing.push(bin.clone());
@@ -675,6 +711,7 @@ impl LiveTrySession {
         }
         if manifest.adapter == AdapterKind::Container
             && crate::detect_container_runtime(host_os).is_none()
+            && !missing.iter().any(|b| b == "podman|docker")
         {
             missing.push("podman|docker".to_string());
         }
@@ -685,17 +722,23 @@ impl LiveTrySession {
             ));
         }
 
-        let _ = SandboxRun::gc_orphans(state_dir);
+        let _ = SandboxRun::gc_orphans_excluding(state_dir, active_session_ids);
         let mut sandbox = SandboxRun::create(state_dir, &manifest.id)
             .map_err(|e| format!("sandbox init failed: {e}"))?;
 
-        let proxy = EgressBudgetProxy::start(ProxyPolicy {
+        let proxy = match EgressBudgetProxy::start(ProxyPolicy {
             allowed_domains: manifest.declared_egress_domains.clone(),
             budget_cap_usd: manifest.budget_cap_usd,
             default_request_cost_usd: 0.0,
         })
         .await
-        .map_err(|e| format!("proxy start failed: {e}"))?;
+        {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = sandbox.teardown();
+                return Err(format!("proxy start failed: {e}"));
+            }
+        };
 
         let proxy_url = format!("http://{}", proxy.addr);
         let mut extra_env = build_language_env(manifest.adapter, &sandbox.paths, &proxy_url);
@@ -712,23 +755,54 @@ impl LiveTrySession {
         }
 
         if manifest.adapter == AdapterKind::ReferenceOnly {
-            let repo_git = format!("{}.git", manifest.repo_url.trim_end_matches(".git"));
-            let fetch_cmd = format!(
-                "git init -q && git fetch --depth 1 '{}' '{}' && git checkout -q FETCH_HEAD",
-                repo_git, manifest.commit_sha
+            let cached = crate::try_provision_from_git_cache(
+                &manifest.repo_url,
+                &manifest.commit_sha,
+                state_dir,
+                &sandbox.paths.work_dir,
             );
-            let out = sandbox
-                .run_command_async("sh", &["-c".to_string(), fetch_cmd], &extra_env)
-                .await
-                .map_err(|e| format!("reference checkout error: {e}"))?;
-            if !out.status.success() {
-                proxy.shutdown();
-                let _ = sandbox.teardown();
-                return Err(format!(
-                    "FAIL_INSTALL: reference checkout exited {:?}: {}",
-                    out.status.code(),
-                    String::from_utf8_lossy(&out.stderr).trim()
-                ));
+            if !cached {
+                let repo_git = format!("{}.git", manifest.repo_url.trim_end_matches(".git"));
+                let git_steps: [Vec<String>; 3] = [
+                    vec!["init".to_string(), "-q".to_string()],
+                    vec![
+                        "fetch".to_string(),
+                        "--depth".to_string(),
+                        "1".to_string(),
+                        repo_git,
+                        manifest.commit_sha.clone(),
+                    ],
+                    vec![
+                        "checkout".to_string(),
+                        "-q".to_string(),
+                        "FETCH_HEAD".to_string(),
+                    ],
+                ];
+                for args in &git_steps {
+                    let out = match sandbox.run_command_async("git", args, &extra_env).await {
+                        Ok(o) => o,
+                        Err(e) => {
+                            proxy.shutdown();
+                            let _ = sandbox.teardown();
+                            return Err(format!("reference checkout error: {e}"));
+                        }
+                    };
+                    if !out.status.success() {
+                        proxy.shutdown();
+                        let _ = sandbox.teardown();
+                        return Err(format!(
+                            "FAIL_INSTALL: reference checkout exited {:?}: {}",
+                            out.status.code(),
+                            String::from_utf8_lossy(&out.stderr).trim()
+                        ));
+                    }
+                }
+                crate::seed_git_object_cache_from_workdir(
+                    &manifest.repo_url,
+                    &manifest.commit_sha,
+                    state_dir,
+                    &sandbox.paths.work_dir,
+                );
             }
         } else if let Some(cmd) = &manifest.provision_cmd {
             let is_git_fetch_cmd = cmd
@@ -744,10 +818,14 @@ impl LiveTrySession {
                 );
             if !cached {
                 if let Some((prog, args)) = cmd.split_first() {
-                    let out = sandbox
-                        .run_command_async(prog, args, &extra_env)
-                        .await
-                        .map_err(|e| format!("provision spawn error: {e}"))?;
+                    let out = match sandbox.run_command_async(prog, args, &extra_env).await {
+                        Ok(o) => o,
+                        Err(e) => {
+                            proxy.shutdown();
+                            let _ = sandbox.teardown();
+                            return Err(format!("provision spawn error: {e}"));
+                        }
+                    };
                     if !out.status.success() {
                         proxy.shutdown();
                         let _ = sandbox.teardown();
@@ -767,22 +845,70 @@ impl LiveTrySession {
             }
         }
 
-        let path_export = extra_env
-            .get("PATH")
-            .cloned()
-            .unwrap_or_else(|| "$PATH".to_string());
-        let isolated_shell_cmd = format!(
-            "env -i TERM=\"${{TERM:-xterm-256color}}\" HOME='{}' XDG_CONFIG_HOME='{}' XDG_DATA_HOME='{}' XDG_CACHE_HOME='{}' TMPDIR='{}' HTTP_PROXY='{}' HTTPS_PROXY='{}' NO_PROXY='127.0.0.1,localhost,::1' no_proxy='127.0.0.1,localhost,::1' PATH='{}' bash -c 'cd \"{}\" && exec bash --noprofile --norc -i'",
-            sandbox.paths.home.display(),
-            sandbox.paths.xdg_config.display(),
-            sandbox.paths.xdg_data.display(),
-            sandbox.paths.xdg_cache.display(),
-            sandbox.paths.tmp_dir.display(),
-            proxy_url,
-            proxy_url,
-            path_export.replace('\'', "'\"'\"'"),
-            sandbox.paths.work_dir.display(),
-        );
+        #[cfg(windows)]
+        let isolated_shell_cmd = {
+            let mut parts = vec![
+                format!(
+                    "set \"HOME={}\"",
+                    sanitize_cmd_value(&sandbox.paths.home.display().to_string())
+                ),
+                format!(
+                    "set \"USERPROFILE={}\"",
+                    sanitize_cmd_value(&sandbox.paths.home.display().to_string())
+                ),
+                format!(
+                    "set \"XDG_CONFIG_HOME={}\"",
+                    sanitize_cmd_value(&sandbox.paths.xdg_config.display().to_string())
+                ),
+                format!(
+                    "set \"XDG_DATA_HOME={}\"",
+                    sanitize_cmd_value(&sandbox.paths.xdg_data.display().to_string())
+                ),
+                format!(
+                    "set \"XDG_CACHE_HOME={}\"",
+                    sanitize_cmd_value(&sandbox.paths.xdg_cache.display().to_string())
+                ),
+                format!(
+                    "set \"TMP={}\"",
+                    sanitize_cmd_value(&sandbox.paths.tmp_dir.display().to_string())
+                ),
+                format!(
+                    "set \"TEMP={}\"",
+                    sanitize_cmd_value(&sandbox.paths.tmp_dir.display().to_string())
+                ),
+                format!("set \"HTTP_PROXY={}\"", sanitize_cmd_value(&proxy_url)),
+                format!("set \"HTTPS_PROXY={}\"", sanitize_cmd_value(&proxy_url)),
+                "set \"NO_PROXY=127.0.0.1,localhost,::1\"".to_string(),
+                "set \"no_proxy=127.0.0.1,localhost,::1\"".to_string(),
+            ];
+            if let Some(path_val) = extra_env.get("PATH") {
+                parts.push(format!("set \"PATH={}\"", sanitize_cmd_value(path_val)));
+            }
+            parts.push(format!(
+                "cd /d \"{}\"",
+                sanitize_cmd_value(&sandbox.paths.work_dir.display().to_string())
+            ));
+            format!("cmd.exe /S /K \"{}\"", parts.join(" && "))
+        };
+        #[cfg(not(windows))]
+        let isolated_shell_cmd = {
+            let path_export = extra_env
+                .get("PATH")
+                .cloned()
+                .unwrap_or_else(|| "$PATH".to_string());
+            format!(
+                "env -i TERM=\"${{TERM:-xterm-256color}}\" HOME='{}' XDG_CONFIG_HOME='{}' XDG_DATA_HOME='{}' XDG_CACHE_HOME='{}' TMPDIR='{}' HTTP_PROXY='{}' HTTPS_PROXY='{}' NO_PROXY='127.0.0.1,localhost,::1' no_proxy='127.0.0.1,localhost,::1' PATH='{}' bash -c 'cd \"{}\" && exec bash --noprofile --norc -i'",
+                sandbox.paths.home.display(),
+                sandbox.paths.xdg_config.display(),
+                sandbox.paths.xdg_data.display(),
+                sandbox.paths.xdg_cache.display(),
+                sandbox.paths.tmp_dir.display(),
+                proxy_url,
+                proxy_url,
+                path_export.replace('\'', "'\"'\"'"),
+                sandbox.paths.work_dir.display(),
+            )
+        };
 
         let top_level_files = list_top_level(&sandbox.paths.work_dir);
         let detected_recipe =
@@ -1098,7 +1224,7 @@ impl LiveTrySession {
         }
     }
 
-    /// Execute an arbitrary shell command inside this isolated sandbox + proxy (60s timeout),
+    /// Execute an arbitrary shell command inside this isolated sandbox + proxy (120s timeout),
     /// optionally anchored to a subdirectory.
     pub async fn exec_command_in(
         &mut self,
@@ -1177,10 +1303,101 @@ impl LiveTrySession {
             .collect())
     }
 
+    #[cfg(windows)]
+    pub fn write_terminal_launcher(&self, initial_cmd: Option<&str>) -> Result<PathBuf, String> {
+        let script_path = self.sandbox.paths.tmp_dir.join("repoforge-terminal.cmd");
+        let mut body = String::new();
+        body.push_str("@echo off\r\n");
+        body.push_str(&format!(
+            "set \"HOME={}\"\r\n",
+            escape_cmd_batch(&self.sandbox.paths.home.display().to_string())
+        ));
+        body.push_str(&format!(
+            "set \"USERPROFILE={}\"\r\n",
+            escape_cmd_batch(&self.sandbox.paths.home.display().to_string())
+        ));
+        body.push_str(&format!(
+            "set \"XDG_CONFIG_HOME={}\"\r\n",
+            escape_cmd_batch(&self.sandbox.paths.xdg_config.display().to_string())
+        ));
+        body.push_str(&format!(
+            "set \"XDG_DATA_HOME={}\"\r\n",
+            escape_cmd_batch(&self.sandbox.paths.xdg_data.display().to_string())
+        ));
+        body.push_str(&format!(
+            "set \"XDG_CACHE_HOME={}\"\r\n",
+            escape_cmd_batch(&self.sandbox.paths.xdg_cache.display().to_string())
+        ));
+        body.push_str(&format!(
+            "set \"TMP={}\"\r\n",
+            escape_cmd_batch(&self.sandbox.paths.tmp_dir.display().to_string())
+        ));
+        body.push_str(&format!(
+            "set \"TEMP={}\"\r\n",
+            escape_cmd_batch(&self.sandbox.paths.tmp_dir.display().to_string())
+        ));
+        body.push_str(&format!(
+            "set \"HTTP_PROXY={}\"\r\n",
+            escape_cmd_batch(&self.info.proxy_url)
+        ));
+        body.push_str(&format!(
+            "set \"HTTPS_PROXY={}\"\r\n",
+            escape_cmd_batch(&self.info.proxy_url)
+        ));
+        body.push_str("set \"NO_PROXY=127.0.0.1,localhost,::1\"\r\n");
+        body.push_str("set \"no_proxy=127.0.0.1,localhost,::1\"\r\n");
+        for (k, v) in &self.extra_env {
+            body.push_str(&format!(
+                "set \"{}={}\"\r\n",
+                escape_cmd_batch(k),
+                escape_cmd_batch(v)
+            ));
+        }
+        body.push_str(&format!(
+            "cd /d \"{}\"\r\n",
+            escape_cmd_batch(&self.sandbox.paths.work_dir.display().to_string())
+        ));
+        body.push_str("echo === REPOFORGE ISOLATED SANDBOX ===\r\n");
+        body.push_str(&format!(
+            "echo REPO   : {}\r\n",
+            escape_cmd_batch_echo(&self.info.manifest_id)
+        ));
+        body.push_str(&format!(
+            "echo PROXY  : {}\r\n",
+            escape_cmd_batch_echo(&self.info.proxy_url)
+        ));
+        body.push_str(&format!(
+            "echo WORK   : {}\r\n",
+            escape_cmd_batch_echo(&self.sandbox.paths.work_dir.display().to_string())
+        ));
+        body.push_str("echo.\r\n");
+        body.push_str("echo HOW TO USE:\r\n");
+        body.push_str("echo   1. If a server starts below, open its Local URL (e.g. http://localhost:5173) in your browser.\r\n");
+        body.push_str("echo   2. A running server stays open in this window while you test -- this is normal.\r\n");
+        body.push_str("echo   3. When finished: press Ctrl+C here OR click DESTROY SESSION in RepoForge UI.\r\n");
+        body.push_str("echo.\r\n");
+        if let Some(cmd) = initial_cmd.map(str::trim).filter(|c| !c.is_empty()) {
+            body.push_str(&format!(
+                "echo ^>^>^> Running: {}\r\n",
+                escape_cmd_batch_echo(cmd)
+            ));
+            body.push_str("echo.\r\n");
+            body.push_str(&format!("call {cmd}\r\n"));
+            body.push_str(
+                "echo.\r\necho [REPOFORGE] Command finished (exit %ERRORLEVEL%). Interactive sandbox shell is ready -- run more commands, type exit, or close this window to return to RepoForge.\r\n",
+            );
+        }
+
+        fs::write(&script_path, body)
+            .map_err(|e| format!("failed to write terminal launcher: {e}"))?;
+        Ok(script_path)
+    }
+
     /// Write a self-contained novice-friendly launcher script inside the sandbox tmp dir
     /// that prints the sandbox banner, optionally executes an initial command, and keeps an
     /// isolated interactive bash shell open (`--noprofile --norc -i`) so host Zsh/Bash dotfiles
     /// can never crash, hijack, or prematurely close the sandbox window.
+    #[cfg(not(windows))]
     pub fn write_terminal_launcher(&self, initial_cmd: Option<&str>) -> Result<PathBuf, String> {
         let ext = if cfg!(target_os = "macos") {
             "command"
@@ -1388,26 +1605,26 @@ impl LiveTrySession {
         #[cfg(target_os = "windows")]
         {
             let work = self.sandbox.paths.work_dir.display().to_string();
-            let run_tail = initial_cmd
-                .map(str::trim)
-                .filter(|c| !c.is_empty())
-                .map(|c| format!("{c} & "))
-                .unwrap_or_default();
             if crate::binary_exists_on_path("wt.exe") {
-                let tail = format!("{run_tail}echo RepoForge Sandbox Ready");
                 return self
                     .spawn_and_verify_terminal(
                         "wt.exe",
-                        &["-d", &work, "cmd", "/K", &tail],
+                        &["-d", &work, "cmd.exe", "/K", &launcher_str],
                         "",
                         "Windows Terminal (wt.exe)",
                     )
                     .await;
             }
-            let tail = format!("cd /d \"{work}\" & {run_tail}echo RepoForge Sandbox Ready");
             self.spawn_and_verify_terminal(
                 "cmd.exe",
-                &["/C", "start", "RepoForge Sandbox", "cmd", "/K", &tail],
+                &[
+                    "/C",
+                    "start",
+                    "RepoForge Sandbox",
+                    "cmd.exe",
+                    "/K",
+                    &launcher_str,
+                ],
                 "",
                 "Windows Command Prompt",
             )
@@ -1505,6 +1722,28 @@ fn read_terminal_launch_log(log_path: &Path) -> String {
         }
         trimmed[start..].to_string()
     }
+}
+
+#[cfg(windows)]
+fn sanitize_cmd_value(value: &str) -> String {
+    value.replace(['"', '\r', '\n'], "")
+}
+
+#[cfg(windows)]
+fn escape_cmd_batch(value: &str) -> String {
+    value.replace('%', "%%").replace(['"', '\r', '\n'], "")
+}
+
+#[cfg(windows)]
+fn escape_cmd_batch_echo(value: &str) -> String {
+    value
+        .replace('%', "%%")
+        .replace('^', "^^")
+        .replace('&', "^&")
+        .replace('|', "^|")
+        .replace('<', "^<")
+        .replace('>', "^>")
+        .replace(['\r', '\n'], " ")
 }
 
 #[cfg(test)]

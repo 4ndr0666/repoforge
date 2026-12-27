@@ -83,16 +83,119 @@ impl EgressBudgetProxy {
     }
 
     pub fn shutdown(self) {
+        drop(self);
+    }
+}
+
+impl Drop for EgressBudgetProxy {
+    fn drop(&mut self) {
         self.handle.abort();
     }
 }
 
+const MAX_HEADER_BYTES: usize = 16 * 1024;
+const HEADER_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+fn strip_host_port(authority: &str) -> String {
+    let trimmed = authority.trim();
+    let host = if let Some(rest) = trimmed.strip_prefix('[') {
+        if let Some((addr, _after_bracket)) = rest.split_once(']') {
+            addr
+        } else {
+            trimmed
+        }
+    } else if let Some((h, port)) = trimmed.rsplit_once(':') {
+        if !h.contains(':') && port.bytes().all(|b| b.is_ascii_digit()) {
+            h
+        } else {
+            trimmed
+        }
+    } else {
+        trimmed
+    };
+    host.to_ascii_lowercase()
+}
+
+fn normalize_connect_authority(authority: &str) -> String {
+    let trimmed = authority.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        if let Some((addr, after)) = rest.split_once(']') {
+            if after.is_empty() || after == ":" {
+                return format!("[{addr}]:443");
+            }
+            return trimmed.to_string();
+        }
+        return trimmed.to_string();
+    }
+    if let Some((h, port)) = trimmed.rsplit_once(':') {
+        if h.contains(':') {
+            return format!("[{trimmed}]:443");
+        }
+        if port.is_empty() {
+            return format!("{h}:443");
+        }
+        return trimmed.to_string();
+    }
+    format!("{trimmed}:443")
+}
+
 fn domain_allowed(host: &str, allowed: &[String]) -> bool {
-    let normalized = host.split(':').next().unwrap_or(host).to_ascii_lowercase();
+    let normalized = strip_host_port(host);
     allowed.iter().any(|entry| {
-        let e = entry.to_ascii_lowercase();
-        normalized == e || normalized.ends_with(&format!(".{e}"))
+        let e = strip_host_port(entry);
+        !e.is_empty() && (normalized == e || normalized.ends_with(&format!(".{e}")))
     })
+}
+
+fn find_header_end(buf: &[u8]) -> Option<usize> {
+    let crlf = buf.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4);
+    let lf = buf.windows(2).position(|w| w == b"\n\n").map(|p| p + 2);
+    match (crlf, lf) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
+enum HeaderRead {
+    Complete(Vec<u8>),
+    Eof,
+    TooLarge,
+    TimedOut,
+}
+
+async fn read_http_headers(stream: &mut TcpStream) -> std::io::Result<HeaderRead> {
+    let mut headers = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 2048];
+    let result = tokio::time::timeout(HEADER_READ_TIMEOUT, async {
+        loop {
+            let remaining = MAX_HEADER_BYTES.saturating_sub(headers.len());
+            if remaining == 0 {
+                return Ok(HeaderRead::TooLarge);
+            }
+            let max_read = chunk.len().min(remaining);
+            let n = stream.read(&mut chunk[..max_read]).await?;
+            if n == 0 {
+                if headers.is_empty() {
+                    return Ok(HeaderRead::Eof);
+                }
+                return Ok(HeaderRead::Complete(headers));
+            }
+            headers.extend_from_slice(&chunk[..n]);
+            if find_header_end(&headers).is_some() {
+                return Ok(HeaderRead::Complete(headers));
+            }
+        }
+    })
+    .await;
+    match result {
+        Ok(inner) => inner,
+        Err(_) => Ok(HeaderRead::TimedOut),
+    }
 }
 
 async fn pump_counted<R, W>(
@@ -122,12 +225,32 @@ async fn handle_connection(
     telemetry: Arc<Mutex<ProxyTelemetry>>,
     bytes_transferred: Arc<AtomicU64>,
 ) -> std::io::Result<()> {
-    let mut buf = [0u8; 4096];
-    let n = stream.read(&mut buf).await?;
-    if n == 0 {
-        return Ok(());
-    }
-    let req = String::from_utf8_lossy(&buf[..n]);
+    let buf = match read_http_headers(&mut stream).await? {
+        HeaderRead::Complete(bytes) => bytes,
+        HeaderRead::Eof => return Ok(()),
+        HeaderRead::TooLarge => {
+            let body = "request headers exceed 16 KiB limit";
+            let response = format!(
+                "HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).await?;
+            stream.shutdown().await?;
+            return Ok(());
+        }
+        HeaderRead::TimedOut => {
+            let body = "request header read timed out";
+            let response = format!(
+                "HTTP/1.1 408 Request Timeout\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes()).await;
+            let _ = stream.shutdown().await;
+            return Ok(());
+        }
+    };
+    let header_end = find_header_end(&buf).unwrap_or(buf.len());
+    let req = String::from_utf8_lossy(&buf[..header_end]);
     let mut is_connect = false;
     let mut target_authority = String::new();
     let mut host = String::new();
@@ -138,7 +261,7 @@ async fn handle_connection(
             let parts: Vec<&str> = line.split_whitespace().collect();
             if parts.len() >= 2 && parts[0].eq_ignore_ascii_case("CONNECT") {
                 is_connect = true;
-                target_authority = parts[1].to_string();
+                target_authority = normalize_connect_authority(parts[1]);
                 host = parts[1].to_string();
             }
         } else if let Some((k, v)) = line.split_once(':') {
@@ -156,7 +279,7 @@ async fn handle_connection(
         }
     }
 
-    let clean_host = host.split(':').next().unwrap_or(&host).to_ascii_lowercase();
+    let clean_host = strip_host_port(&host);
 
     enum Decision {
         Allow,
@@ -312,5 +435,118 @@ mod tests {
             vec!["evil.exfil.invalid".to_string()]
         );
         proxy.shutdown();
+    }
+
+    #[tokio::test]
+    async fn proxy_drop_cleans_up_listener() {
+        let proxy = EgressBudgetProxy::start(ProxyPolicy {
+            allowed_domains: vec!["api.openai.com".to_string()],
+            budget_cap_usd: 1.0,
+            default_request_cost_usd: 0.0,
+        })
+        .await
+        .expect("start proxy");
+        let addr = proxy.addr;
+        drop(proxy);
+
+        let mut closed = false;
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+            if TcpStream::connect(addr).await.is_err() {
+                closed = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(closed, "listener must close when proxy is dropped");
+    }
+
+    #[tokio::test]
+    async fn proxy_reads_fragmented_headers_across_tcp_writes() {
+        let proxy = EgressBudgetProxy::start(ProxyPolicy {
+            allowed_domains: vec!["api.openai.com".to_string()],
+            budget_cap_usd: 1.0,
+            default_request_cost_usd: 0.0,
+        })
+        .await
+        .expect("start proxy");
+
+        // Split CRLF headers across multiple writes so Host arrives in a later packet.
+        let mut stream = TcpStream::connect(proxy.addr).await.expect("connect proxy");
+        stream
+            .write_all(b"GET http://api.openai.com/v1/models HTTP/1.1\r\n")
+            .await
+            .expect("write part 1");
+        stream.flush().await.expect("flush part 1");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        stream
+            .write_all(b"Host: api.openai.com\r\n")
+            .await
+            .expect("write part 2");
+        stream.flush().await.expect("flush part 2");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        stream
+            .write_all(b"X-Repoforge-Cost-Usd: 0.25\r\n\r\n")
+            .await
+            .expect("write part 3");
+        stream.flush().await.expect("flush part 3");
+
+        let mut resp = Vec::new();
+        stream.read_to_end(&mut resp).await.expect("read resp");
+        let resp_str = String::from_utf8_lossy(&resp);
+        assert!(resp_str.starts_with("HTTP/1.1 200 OK"));
+        assert!(resp_str.contains("X-Repoforge-Verdict: PASS"));
+
+        // Verify LF-only header termination across fragmented writes.
+        let mut lf_stream = TcpStream::connect(proxy.addr).await.expect("connect proxy");
+        lf_stream
+            .write_all(b"GET http://api.openai.com/v1/ping HTTP/1.1\n")
+            .await
+            .expect("write lf part 1");
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        lf_stream
+            .write_all(b"Host: api.openai.com\n\n")
+            .await
+            .expect("write lf part 2");
+        let mut lf_resp = Vec::new();
+        lf_stream.read_to_end(&mut lf_resp).await.expect("read lf");
+        assert!(String::from_utf8_lossy(&lf_resp).starts_with("HTTP/1.1 200 OK"));
+
+        let snap = proxy.snapshot();
+        assert_eq!(snap.requests_allowed, 2);
+        assert_eq!(snap.requests_blocked, 0);
+        assert!((snap.measured_spend_usd - 0.25).abs() < 1e-9);
+    }
+
+    #[test]
+    fn proxy_ipv6_and_connect_default_port_normalization() {
+        assert_eq!(strip_host_port("[::1]:8080"), "::1");
+        assert_eq!(strip_host_port("[::1]"), "::1");
+        assert_eq!(strip_host_port("[2001:DB8::1]:443"), "2001:db8::1");
+        assert_eq!(strip_host_port("::1"), "::1");
+        assert_eq!(strip_host_port("API.OpenAI.com:443"), "api.openai.com");
+        assert_eq!(strip_host_port("api.openai.com"), "api.openai.com");
+
+        assert_eq!(
+            normalize_connect_authority("api.openai.com"),
+            "api.openai.com:443"
+        );
+        assert_eq!(
+            normalize_connect_authority("api.openai.com:"),
+            "api.openai.com:443"
+        );
+        assert_eq!(
+            normalize_connect_authority("api.openai.com:8443"),
+            "api.openai.com:8443"
+        );
+        assert_eq!(normalize_connect_authority("[::1]"), "[::1]:443");
+        assert_eq!(normalize_connect_authority("[::1]:"), "[::1]:443");
+        assert_eq!(normalize_connect_authority("[::1]:8080"), "[::1]:8080");
+        assert_eq!(normalize_connect_authority("::1"), "[::1]:443");
+
+        let allowed = vec!["example.com".to_string(), "[::1]".to_string()];
+        assert!(domain_allowed("sub.example.com:8443", &allowed));
+        assert!(domain_allowed("[::1]:8080", &allowed));
+        assert!(!domain_allowed("evilexample.com:443", &allowed));
     }
 }

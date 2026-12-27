@@ -205,6 +205,72 @@ async fn guard_final_text(
     )
 }
 
+fn is_valid_port(port: &str) -> bool {
+    !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok()
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let trimmed = host.trim();
+    if let Some(rest) = trimmed.strip_prefix("[::1]") {
+        return rest.is_empty() || rest.strip_prefix(':').is_some_and(is_valid_port);
+    }
+    let (bare, port_opt) = match trimmed.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (trimmed, None),
+    };
+    if let Some(port) = port_opt {
+        if !is_valid_port(port) {
+            return false;
+        }
+    }
+    matches!(
+        bare.to_ascii_lowercase().as_str(),
+        "127.0.0.1" | "localhost"
+    )
+}
+
+fn apply_security_headers(headers: &mut HeaderMap) {
+    headers.insert(
+        axum::http::header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        axum::http::header::X_FRAME_OPTIONS,
+        HeaderValue::from_static("DENY"),
+    );
+    headers.insert(
+        axum::http::header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+}
+
+async fn localhost_security_middleware(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    for host_val in req.headers().get_all(axum::http::header::HOST) {
+        let Ok(host) = host_val.to_str() else {
+            let mut resp =
+                (StatusCode::FORBIDDEN, "Forbidden: invalid Host header").into_response();
+            apply_security_headers(resp.headers_mut());
+            return resp;
+        };
+        if !is_loopback_host(host) {
+            let mut resp = (
+                StatusCode::FORBIDDEN,
+                format!("Forbidden: non-loopback Host header '{host}' rejected"),
+            )
+                .into_response();
+            apply_security_headers(resp.headers_mut());
+            return resp;
+        }
+    }
+
+    let mut resp = next.run(req).await;
+    apply_security_headers(resp.headers_mut());
+    resp
+}
+
 pub fn build_router(engine: SipeGuardEngine) -> Router {
     Router::new()
         .route("/health", get(health))
@@ -216,5 +282,6 @@ pub fn build_router(engine: SipeGuardEngine) -> Router {
         .route("/guard/context-turn", post(guard_context_turn))
         .route("/guard/final-text", post(guard_final_text))
         .layer(DefaultBodyLimit::max(MAX_GUARD_BODY_BYTES))
+        .layer(axum::middleware::from_fn(localhost_security_middleware))
         .with_state(engine)
 }

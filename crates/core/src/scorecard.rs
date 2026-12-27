@@ -181,6 +181,17 @@ impl Scorecard {
     }
 
     pub fn render_html(&self) -> String {
+        let egress_obs = if self.observed_egress_domains.is_empty() {
+            "none".to_string()
+        } else {
+            self.observed_egress_domains.join(", ")
+        };
+        let violations = if self.egress_violations.is_empty() {
+            "none".to_string()
+        } else {
+            self.egress_violations.join(", ")
+        };
+        let timestamp = self.timestamp_utc.to_rfc3339();
         format!(
             "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">\
              <title>Evidence Card · {id}</title>\
@@ -190,19 +201,34 @@ impl Scorecard {
              footer{{margin-top:16px;font-size:12px;color:#59636e}}</style></head>\
              <body><div class=\"card\"><h1>Evidence Card · {id}</h1>\
              <p>Verdict: <span class=\"badge\">{verdict}</span> · Grade: <span class=\"badge\">{grade} ({total}/100)</span></p>\
-             <p>Commit: <code>{sha}</code> · Host: <code>{host}</code></p>\
-             <p>Setup: {ms} ms · Spend: ${spend:.4} · Teardown clean: {clean}</p>\
+             <p>Rubric: Setup <code>{r_setup}/25</code> · OS Parity <code>{r_parity}/20</code> · Egress <code>{r_egress}/25</code> · Cost <code>{r_cost}/15</code> · Teardown <code>{r_teardown}/15</code></p>\
+             <p>Commit: <code>{sha}</code> · Manifest SHA-256: <code>{manifest_sha}</code></p>\
+             <p>Host: <code>{host}</code> · Timestamp (UTC): <code>{timestamp}</code></p>\
+             <p>Setup: {ms} ms · Peak RAM / Disk: {rss} B / {disk} B · Spend: ${spend:.4} · Teardown clean: {clean}</p>\
+             <p>Observed Egress Domains: <code>{egress_obs}</code></p>\
+             <p>Egress Violations: <code>{violations}</code></p>\
              <p>{summary}</p>\
              <footer>{disclosure}</footer></div></body></html>",
             id = html_escape(&self.manifest_id),
-            verdict = self.verdict,
+            verdict = html_escape(&self.verdict.to_string()),
             grade = html_escape(&self.rubric.grade),
             total = self.rubric.total,
+            r_setup = self.rubric.setup_friction,
+            r_parity = self.rubric.cross_platform_parity,
+            r_egress = self.rubric.egress_hygiene,
+            r_cost = self.rubric.cost_transparency,
+            r_teardown = self.rubric.clean_teardown,
             sha = html_escape(&self.repo_commit_sha),
+            manifest_sha = html_escape(&self.manifest_sha256),
             host = html_escape(&self.host_os_arch),
+            timestamp = html_escape(&timestamp),
             ms = self.cold_setup_ms,
+            rss = self.peak_rss_bytes,
+            disk = self.peak_disk_bytes,
             spend = self.measured_token_spend_usd,
             clean = self.teardown_diff_clean,
+            egress_obs = html_escape(&egress_obs),
+            violations = html_escape(&violations),
             summary = html_escape(&self.summary),
             disclosure = html_escape(&self.disclosure),
         )
@@ -215,6 +241,7 @@ fn html_escape(input: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+        .replace('\'', "&#39;")
 }
 
 #[cfg(test)]
@@ -288,5 +315,22 @@ mod tests {
         let html = card.render_html();
         assert!(html.contains("alibaba/page-agent"));
         assert!(html.contains(AI_DISCLOSURE_FOOTER));
+        assert!(html.contains("Setup <code>0/25</code>"));
+        assert!(html.contains("OS Parity <code>20/20</code>"));
+        assert!(html.contains("Egress <code>0/25</code>"));
+        assert!(html.contains("Cost <code>15/15</code>"));
+        assert!(html.contains("Teardown <code>15/15</code>"));
+        assert!(html.contains(&card.manifest_sha256));
+        assert!(html.contains("12000000 B / 2000000 B"));
+        assert!(html.contains("undeclared.tracker.invalid"));
+        assert!(html.contains(&card.timestamp_utc.to_rfc3339()));
+    }
+
+    #[test]
+    fn html_escape_escapes_single_quotes() {
+        assert_eq!(
+            html_escape("a&b<c>d\"e'f"),
+            "a&amp;b&lt;c&gt;d&quot;e&#39;f"
+        );
     }
 }

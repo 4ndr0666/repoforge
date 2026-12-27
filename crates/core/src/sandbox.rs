@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -53,12 +53,22 @@ pub struct SandboxRun {
 pub struct GcReport {
     pub journals_swept: usize,
     pub pids_terminated: usize,
+    #[serde(default)]
+    pub containers_removed: usize,
     pub dirs_removed: usize,
 }
 
 impl SandboxRun {
     /// Sweep crashed/orphaned runs from prior killed executions before creating a new sandbox.
     pub fn gc_orphans(state_dir: &Path) -> Result<GcReport, SandboxError> {
+        Self::gc_orphans_excluding(state_dir, &BTreeSet::new())
+    }
+
+    /// Sweep crashed/orphaned runs while skipping any journal whose `run_id` or file stem is in `active_run_ids`.
+    pub fn gc_orphans_excluding(
+        state_dir: &Path,
+        active_run_ids: &BTreeSet<String>,
+    ) -> Result<GcReport, SandboxError> {
         let journals_dir = state_dir.join("journals");
         let mut report = GcReport::default();
         if !journals_dir.exists() {
@@ -71,8 +81,16 @@ impl SandboxRun {
             if path.extension().and_then(|s| s.to_str()) != Some("json") {
                 continue;
             }
+            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                if active_run_ids.contains(stem) {
+                    continue;
+                }
+            }
             let raw = fs::read_to_string(&path)?;
             if let Ok(journal) = serde_json::from_str::<RunJournal>(&raw) {
+                if active_run_ids.contains(&journal.run_id) {
+                    continue;
+                }
                 for pid in read_terminal_pids(&journal.sandbox_root) {
                     if terminate_pid(pid) {
                         report.pids_terminated += 1;
@@ -81,6 +99,11 @@ impl SandboxRun {
                 for pid in &journal.pids {
                     if terminate_pid(*pid) {
                         report.pids_terminated += 1;
+                    }
+                }
+                for cid in collect_container_ids(&journal.sandbox_root, &journal.container_ids) {
+                    if remove_container(&cid) {
+                        report.containers_removed += 1;
                     }
                 }
                 if journal.sandbox_root.exists() {
@@ -153,6 +176,12 @@ impl SandboxRun {
         args: &[String],
         extra_env: &BTreeMap<String, String>,
     ) -> Command {
+        #[cfg(windows)]
+        let resolved_program: PathBuf =
+            resolve_windows_sh(program).unwrap_or_else(|| PathBuf::from(program));
+        #[cfg(windows)]
+        let mut cmd = Command::new(&resolved_program);
+        #[cfg(not(windows))]
         let mut cmd = Command::new(program);
         #[cfg(windows)]
         {
@@ -223,6 +252,61 @@ impl SandboxRun {
             persist_journal(&self.journal_path, &self.journal)?;
         }
         Ok(())
+    }
+
+    /// Record a container ID or name in the write-ahead journal so teardown and orphan GC
+    /// always force-remove it when `podman` or `docker` is on PATH.
+    pub fn track_container(&mut self, container_id: &str) -> Result<(), SandboxError> {
+        let trimmed = container_id.trim();
+        if !trimmed.is_empty() && !self.journal.container_ids.iter().any(|c| c == trimmed) {
+            self.journal.container_ids.push(trimmed.to_string());
+            persist_journal(&self.journal_path, &self.journal)?;
+        }
+        Ok(())
+    }
+
+    /// Sum regular-file byte sizes recursively under `self.paths.root` without following symlinks.
+    pub fn sandbox_disk_usage_bytes(&self) -> u64 {
+        dir_disk_usage_bytes(&self.paths.root)
+    }
+
+    /// Best-effort peak RSS (or current RSS fallback) in bytes for the current process using safe Rust.
+    pub fn current_or_child_peak_rss_bytes() -> u64 {
+        #[cfg(target_os = "linux")]
+        {
+            if let Ok(raw) = fs::read_to_string("/proc/self/status") {
+                let kb = parse_proc_status_kb(&raw, "VmHWM:")
+                    .filter(|&v| v > 0)
+                    .or_else(|| parse_proc_status_kb(&raw, "VmRSS:"));
+                if let Some(kb) = kb {
+                    return kb.saturating_mul(1024);
+                }
+            }
+        }
+        #[cfg(unix)]
+        {
+            let pid = std::process::id().to_string();
+            if let Ok(out) = Command::new("ps")
+                .args(["-o", "rss=", "-p", &pid])
+                .stderr(Stdio::null())
+                .output()
+            {
+                if out.status.success() {
+                    if let Some(kb) = String::from_utf8_lossy(&out.stdout)
+                        .split_whitespace()
+                        .next()
+                        .and_then(|s| s.parse::<u64>().ok())
+                    {
+                        return kb.saturating_mul(1024);
+                    }
+                }
+            }
+            0
+        }
+        #[cfg(not(unix))]
+        {
+            0
+        }
     }
 
     pub fn run_command(
@@ -372,6 +456,9 @@ impl SandboxRun {
         for pid in &self.journal.pids {
             let _ = terminate_pid(*pid);
         }
+        for cid in collect_container_ids(&self.paths.root, &self.journal.container_ids) {
+            let _ = remove_container(&cid);
+        }
         if self.paths.root.exists() {
             remove_dir_all_force(&self.paths.root)?;
         }
@@ -481,6 +568,164 @@ fn read_terminal_pids(sandbox_root: &Path) -> Vec<u32> {
     raw.lines()
         .filter_map(|line| line.trim().parse::<u32>().ok())
         .collect()
+}
+
+fn read_container_ids(sandbox_root: &Path) -> Vec<String> {
+    let path = sandbox_root.join("container_ids.txt");
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    raw.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn collect_container_ids(sandbox_root: &Path, journal_ids: &[String]) -> Vec<String> {
+    let mut ids = Vec::new();
+    for id in read_container_ids(sandbox_root)
+        .into_iter()
+        .chain(journal_ids.iter().cloned())
+    {
+        let trimmed = id.trim();
+        if !trimmed.is_empty() && !ids.iter().any(|existing: &String| existing == trimmed) {
+            ids.push(trimmed.to_string());
+        }
+    }
+    ids
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn find_binary_on_path(name: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(name);
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+        #[cfg(windows)]
+        {
+            if Path::new(name).extension().is_none() {
+                for ext in ["exe", "cmd", "bat"] {
+                    let with_ext = dir.join(format!("{name}.{ext}"));
+                    if is_executable_file(&with_ext) {
+                        return Some(with_ext);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn remove_container(container_id: &str) -> bool {
+    let trimmed = container_id.trim();
+    if trimmed.is_empty() || trimmed.starts_with('-') {
+        return false;
+    }
+    for bin_name in ["podman", "docker"] {
+        let Some(bin_path) = find_binary_on_path(bin_name) else {
+            continue;
+        };
+        let ok = Command::new(bin_path)
+            .args(["rm", "-f", trimmed])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok {
+            return true;
+        }
+    }
+    false
+}
+
+fn dir_disk_usage_bytes(root: &Path) -> u64 {
+    let Ok(meta) = fs::symlink_metadata(root) else {
+        return 0;
+    };
+    let ft = meta.file_type();
+    if ft.is_symlink() {
+        return 0;
+    }
+    if ft.is_file() {
+        return meta.len();
+    }
+    if !ft.is_dir() {
+        return 0;
+    }
+    let Ok(entries) = fs::read_dir(root) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        total = total.saturating_add(dir_disk_usage_bytes(&entry.path()));
+    }
+    total
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_proc_status_kb(contents: &str, key: &str) -> Option<u64> {
+    for line in contents.lines() {
+        if let Some(rest) = line.strip_prefix(key) {
+            let kb = rest.split_whitespace().next()?.parse::<u64>().ok()?;
+            return Some(kb);
+        }
+    }
+    None
+}
+
+#[cfg(any(windows, test))]
+fn git_sh_candidates(git_exe_path: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(parent) = git_exe_path.parent() {
+        if let Some(git_root) = parent.parent() {
+            out.push(git_root.join("bin").join("sh.exe"));
+            out.push(git_root.join("usr").join("bin").join("sh.exe"));
+            if let Some(name) = git_root.file_name().and_then(|s| s.to_str()) {
+                if name.eq_ignore_ascii_case("mingw64") || name.eq_ignore_ascii_case("mingw32") {
+                    if let Some(outer_root) = git_root.parent() {
+                        out.push(outer_root.join("bin").join("sh.exe"));
+                        out.push(outer_root.join("usr").join("bin").join("sh.exe"));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(windows)]
+fn resolve_windows_sh(program: &str) -> Option<PathBuf> {
+    if !program.eq_ignore_ascii_case("sh") {
+        return None;
+    }
+    if find_binary_on_path("sh.exe").is_some() {
+        return None;
+    }
+    let git_path = find_binary_on_path("git.exe")?;
+    git_sh_candidates(&git_path)
+        .into_iter()
+        .find(|candidate| candidate.is_file())
 }
 
 fn persist_journal(path: &Path, journal: &RunJournal) -> Result<(), SandboxError> {
@@ -820,5 +1065,151 @@ mod tests {
             extract_windows_cmd_c_script("sh", &["-c".into(), "echo hi".into()]),
             None
         );
+        let candidates = git_sh_candidates(Path::new("/Git/cmd/git.exe"));
+        assert!(candidates.contains(&PathBuf::from("/Git/bin/sh.exe")));
+        assert!(candidates.contains(&PathBuf::from("/Git/usr/bin/sh.exe")));
+    }
+
+    #[test]
+    fn gc_orphans_excluding_spares_active_run_and_sweeps_stale() {
+        let state_tmp = tempdir().expect("temp state dir");
+        let state_dir = state_tmp.path();
+
+        let run_active = SandboxRun::create(state_dir, "test/active").expect("create active");
+        let active_id = run_active.run_id.clone();
+        let active_root = run_active.paths.root.clone();
+        let active_journal = run_active.journal_path.clone();
+        std::mem::forget(run_active);
+
+        let mut run_stale = SandboxRun::create(state_dir, "test/stale").expect("create stale");
+        let stale_root = run_stale.paths.root.clone();
+        let stale_journal = run_stale.journal_path.clone();
+        let (sleep_prog, sleep_args) = test_sleep_cmd();
+        let mut stale_child = run_stale
+            .spawn_tracked(sleep_prog, &sleep_args, &BTreeMap::new())
+            .expect("spawn stale child");
+        std::mem::forget(run_stale);
+
+        // Also test exclusion by journal file stem when internal run_id differs.
+        let stem_journal_path = state_dir.join("journals").join("stem-protected.json");
+        let stem_root = state_dir.join("runs").join("stem-protected-dir");
+        fs::create_dir_all(&stem_root).expect("create stem root");
+        let stem_journal = RunJournal {
+            run_id: "inner-different-id".to_string(),
+            manifest_id: "test/stem".to_string(),
+            sandbox_root: stem_root.clone(),
+            pids: Vec::new(),
+            container_ids: Vec::new(),
+            started_at: Utc::now(),
+        };
+        persist_journal(&stem_journal_path, &stem_journal).expect("persist stem journal");
+
+        // Also test exclusion by journal.run_id when file stem differs.
+        let inner_journal_path = state_dir.join("journals").join("renamed-file.json");
+        let inner_root = state_dir.join("runs").join("inner-protected-dir");
+        fs::create_dir_all(&inner_root).expect("create inner root");
+        let inner_journal = RunJournal {
+            run_id: "protected-inner-id".to_string(),
+            manifest_id: "test/inner".to_string(),
+            sandbox_root: inner_root.clone(),
+            pids: Vec::new(),
+            container_ids: Vec::new(),
+            started_at: Utc::now(),
+        };
+        persist_journal(&inner_journal_path, &inner_journal).expect("persist inner journal");
+
+        let mut active = BTreeSet::new();
+        active.insert(active_id);
+        active.insert("stem-protected".to_string());
+        active.insert("protected-inner-id".to_string());
+
+        let report = SandboxRun::gc_orphans_excluding(state_dir, &active).expect("gc excluding");
+        assert_eq!(report.journals_swept, 1);
+        assert_eq!(report.pids_terminated, 1);
+        assert_eq!(report.dirs_removed, 1);
+        assert!(!stale_root.exists());
+        assert!(!stale_journal.exists());
+        assert!(active_root.exists());
+        assert!(active_journal.exists());
+        assert!(stem_root.exists());
+        assert!(stem_journal_path.exists());
+        assert!(inner_root.exists());
+        assert!(inner_journal_path.exists());
+
+        let status = stale_child.wait().expect("reap stale child");
+        assert!(!status.success());
+
+        // Final sweep without exclusions clears the remaining active/protected entries.
+        let final_report = SandboxRun::gc_orphans(state_dir).expect("gc all");
+        assert_eq!(final_report.journals_swept, 3);
+        assert_eq!(final_report.dirs_removed, 3);
+        assert!(!active_root.exists());
+        assert!(!stem_root.exists());
+        assert!(!inner_root.exists());
+    }
+
+    #[test]
+    fn track_container_deduplicates_and_merges_container_ids_file() {
+        let state_tmp = tempdir().expect("temp state dir");
+        let mut run = SandboxRun::create(state_tmp.path(), "test/container").expect("create");
+        run.track_container("  cid-alpha  ").expect("track alpha");
+        run.track_container("cid-alpha").expect("dedup alpha");
+        run.track_container("   ").expect("ignore blank");
+        run.track_container("cid-beta").expect("track beta");
+
+        let raw = fs::read_to_string(&run.journal_path).expect("read journal");
+        let persisted: RunJournal = serde_json::from_str(&raw).expect("parse journal");
+        assert_eq!(persisted.container_ids, vec!["cid-alpha", "cid-beta"]);
+
+        fs::write(
+            run.paths.root.join("container_ids.txt"),
+            "cid-beta\n  cid-gamma  \n\n",
+        )
+        .expect("write container_ids.txt");
+        let merged = collect_container_ids(&run.paths.root, &persisted.container_ids);
+        assert_eq!(merged, vec!["cid-beta", "cid-gamma", "cid-alpha"]);
+
+        assert!(run.teardown().expect("teardown"));
+    }
+
+    #[test]
+    fn sandbox_disk_usage_bytes_sums_regular_files_and_skips_symlinks() {
+        let state_tmp = tempdir().expect("temp state dir");
+        let outside_file = state_tmp.path().join("outside.bin");
+        fs::write(&outside_file, vec![0u8; 4096]).expect("write outside file");
+
+        let outside_dir = state_tmp.path().join("outside_dir");
+        fs::create_dir_all(&outside_dir).expect("create outside dir");
+        fs::write(outside_dir.join("big.bin"), vec![1u8; 2048]).expect("write big file");
+
+        let run = SandboxRun::create(state_tmp.path(), "test/disk").expect("create");
+        assert_eq!(run.sandbox_disk_usage_bytes(), 0);
+
+        fs::write(run.paths.work_dir.join("a.txt"), vec![b'a'; 10]).expect("write a.txt");
+        let nested = run.paths.work_dir.join("nested");
+        fs::create_dir_all(&nested).expect("create nested");
+        fs::write(nested.join("b.bin"), vec![b'b'; 25]).expect("write b.bin");
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside_file, run.paths.work_dir.join("link_file"))
+                .expect("symlink file");
+            std::os::unix::fs::symlink(&outside_dir, run.paths.work_dir.join("link_dir"))
+                .expect("symlink dir");
+        }
+
+        assert_eq!(run.sandbox_disk_usage_bytes(), 35);
+        assert!(run.teardown().expect("teardown"));
+    }
+
+    #[test]
+    fn proc_status_rss_parser_and_helper() {
+        let sample = "Name:\trepoforge\nVmHWM:\t   2048 kB\nVmRSS:\t   1024 kB\n";
+        assert_eq!(parse_proc_status_kb(sample, "VmHWM:"), Some(2048));
+        assert_eq!(parse_proc_status_kb(sample, "VmRSS:"), Some(1024));
+        assert_eq!(parse_proc_status_kb(sample, "VmPeak:"), None);
+        if cfg!(target_os = "linux") {
+            assert!(SandboxRun::current_or_child_peak_rss_bytes() > 0);
+        }
     }
 }

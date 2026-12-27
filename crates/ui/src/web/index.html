@@ -1663,6 +1663,7 @@
               <div id="console-well" class="console-well chamfer-box">Awaiting operator target selection...</div>
               <div id="export-bar" class="export-bar hidden">
                 <button id="export-html-btn" class="btn-ghost recipe-ready" type="button" title="Download a self-contained HTML Evidence Card for this verification run">EXPORT SCORECARD (HTML)</button>
+                <button id="export-md-btn" class="btn-ghost" type="button" title="Copy the Markdown Evidence Card to clipboard">COPY MARKDOWN</button>
                 <button id="export-json-btn" class="btn-ghost" type="button" title="Copy the raw immutable Scorecard JSON to clipboard">COPY JSON</button>
               </div>
               <div class="action-pair">
@@ -1862,6 +1863,7 @@ const runBtnEl = document.getElementById('run-btn');
 const tryBtnEl = document.getElementById('try-btn');
 const exportBarEl = document.getElementById('export-bar');
 const exportHtmlBtn = document.getElementById('export-html-btn');
+const exportMdBtn = document.getElementById('export-md-btn');
 const exportJsonBtn = document.getElementById('export-json-btn');
 const consoleEl = document.getElementById('console-well');
 const gcBtnEl = document.getElementById('gc-btn');
@@ -2722,10 +2724,15 @@ runBtnEl.addEventListener('click', async () => {
     consoleEl.textContent =
       `VERDICT         : ${d.verdict}   |   ${gradeLabel}\n` +
       `RUBRIC          : Setup ${r.setup_friction}/25 · OS ${r.cross_platform_parity}/20 · Egress ${r.egress_hygiene}/25 · Cost ${r.cost_transparency}/15 · Teardown ${r.clean_teardown}/15\n` +
+      `HOST OS/ARCH    : ${d.host_os_arch || 'unknown'}\n` +
+      `MANIFEST SHA256 : ${d.manifest_sha256 || 'n/a'}\n` +
       `COLD SETUP      : ${d.cold_setup_ms} ms   |   TEARDOWN CLEAN: ${d.teardown_diff_clean}\n` +
+      `PEAK RAM / DISK : ${fmtBytes(d.peak_rss_bytes)} / ${fmtBytes(d.peak_disk_bytes)}\n` +
+      `MEASURED SPEND  : $${Number(d.measured_token_spend_usd || 0).toFixed(4)}\n` +
       `OBSERVED EGRESS : ${(d.observed_egress_domains || []).join(', ') || 'none'}\n` +
       `VIOLATIONS      : ${(d.egress_violations || []).join(', ') || 'none'}\n` +
-      `SUMMARY         : ${d.summary}`;
+      `SUMMARY         : ${d.summary}\n` +
+      `DISCLOSURE      : ${d.disclosure || 'Deterministic sandbox verification harness (AI-assisted development disclosure).'}`;
   } catch (e) {
     finishPfStatus('err', 'VERIFY ERROR · network or server exception', Date.now() - started);
     consoleEl.className = 'console-well chamfer-box FAIL_INSTALL';
@@ -2857,7 +2864,7 @@ async function runWorkbenchCmd() {
   if (!cmd) return;
   wbRunBtn.disabled = true;
   hideCallout();
-  startOpStatus(`Executing "${cmd}" inside isolated sandbox (60s limit)...`);
+  startOpStatus(`Executing "${cmd}" inside isolated sandbox (120s limit)...`);
   setTerminalOutput(`/${FM_CWD} $ ${cmd}\n[executing inside isolated sandbox...]`);
   try {
     const res = await fetch('/api/try/exec/stream', {
@@ -3162,7 +3169,11 @@ async function openNativeTerminal(initialCmd = null) {
   if (!ACTIVE_SESSION) return;
   const payload = { session_id: ACTIVE_SESSION.session_id };
   if (initialCmd && initialCmd.trim()) payload.command = initialCmd.trim();
-  startOpStatus('LAUNCHING NATIVE TERMINAL...', payload.command ? `Opening isolated terminal for ${payload.command}` : 'Opening isolated sandbox terminal');
+  startOpStatus(
+    payload.command
+      ? `LAUNCHING NATIVE TERMINAL · Opening isolated terminal for ${payload.command}`
+      : 'LAUNCHING NATIVE TERMINAL · Opening isolated sandbox terminal'
+  );
   let res;
   try {
     res = await fetch('/api/try/open-terminal', {
@@ -3261,6 +3272,8 @@ wbDestroyBtn.addEventListener('click', async () => {
       return;
     }
     const rep = await res.json();
+    WB_SESSION_COMPLETED.delete(sid);
+    WB_REPO_ACTIONS = [];
     ACTIVE_SESSION = null;
     await refreshSessions();
     showPreflightMode();
@@ -3314,12 +3327,14 @@ gcBtnEl.addEventListener('click', async () => {
     await refreshSessions();
     showPreflightMode();
     consoleEl.className = 'console-well chamfer-box PASS';
-    const anySwept = (data.journals_swept || 0) + (data.pids_terminated || 0) + (data.dirs_removed || 0) > 0;
+    const containersRemoved = data.containers_removed || 0;
+    const anySwept = (data.journals_swept || 0) + (data.pids_terminated || 0) + containersRemoved + (data.dirs_removed || 0) > 0;
     consoleEl.textContent = anySwept
       ? `[CLEANUP COMPLETE]\n` +
-        `Crashed sessions swept : ${data.journals_swept}\n` +
-        `Stray processes killed : ${data.pids_terminated}\n` +
-        `Leftover folders wiped : ${data.dirs_removed}`
+        `Crashed sessions swept : ${data.journals_swept || 0}\n` +
+        `Stray processes killed : ${data.pids_terminated || 0}\n` +
+        (containersRemoved > 0 ? `Containers removed     : ${containersRemoved}\n` : '') +
+        `Leftover folders wiped : ${data.dirs_removed || 0}`
       : `[CLEANUP COMPLETE — SYSTEM CLEAN]\n` +
         `No crashed sandboxes, stray processes, or leftover folders found.\n` +
         `(Use CLEANUP only if RepoForge crashed or was force-closed while a sandbox was active.)`;
@@ -3338,6 +3353,9 @@ function buildScorecardHtml(d) {
   const gradeBadge = isHostPrereq
     ? `GRADE ${escHtml(r.grade || 'N/A')} (HOST PREREQ)`
     : `GRADE ${escHtml(r.grade || '?')} (${r.total ?? 0}/100)`;
+  const footText = d.disclosure
+    ? `${d.disclosure} (${d.timestamp_utc || new Date().toISOString()})`
+    : `Generated by RepoForge (${d.timestamp_utc || new Date().toISOString()}) · Deterministic sandbox verification harness (AI-assisted development disclosure).`;
   return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>RepoForge Evidence Card — ${title}</title>` +
     `<style>body{background:#080d11;color:#d6e0e3;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;padding:28px;max-width:860px;margin:0 auto;line-height:1.55}` +
     `.card{border:1px solid #15ffff;background:#0e171d;padding:22px;border-radius:6px}h1{color:#15ffff;margin:0 0 8px;font-size:20px}` +
@@ -3349,15 +3367,47 @@ function buildScorecardHtml(d) {
     `<table><tbody>` +
     `<tr><th>Repository</th><td>${title}</td></tr>` +
     `<tr><th>Commit SHA</th><td>${escHtml(d.repo_commit_sha || d.commit_sha || '')}</td></tr>` +
+    `<tr><th>Manifest SHA-256</th><td>${escHtml(d.manifest_sha256 || '')}</td></tr>` +
+    `<tr><th>Host OS/Arch</th><td>${escHtml(d.host_os_arch || '')}</td></tr>` +
     `<tr><th>Cold Setup</th><td>${escHtml(d.cold_setup_ms)} ms</td></tr>` +
+    `<tr><th>Peak RAM / Disk</th><td>${escHtml(fmtBytes(d.peak_rss_bytes) + ' / ' + fmtBytes(d.peak_disk_bytes))}</td></tr>` +
+    `<tr><th>Measured Spend</th><td>$${escHtml(Number(d.measured_token_spend_usd || 0).toFixed(4))}</td></tr>` +
     `<tr><th>Teardown Clean</th><td>${escHtml(d.teardown_diff_clean)}</td></tr>` +
     `<tr><th>Observed Egress</th><td>${escHtml((d.observed_egress_domains || []).join(', ') || 'none')}</td></tr>` +
     `<tr><th>Egress Violations</th><td>${escHtml((d.egress_violations || []).join(', ') || 'none')}</td></tr>` +
     `<tr><th>Rubric Breakdown</th><td>Setup ${r.setup_friction}/25 · OS ${r.cross_platform_parity}/20 · Egress ${r.egress_hygiene}/25 · Cost ${r.cost_transparency}/15 · Teardown ${r.clean_teardown}/15</td></tr>` +
     `<tr><th>Summary</th><td>${escHtml(d.summary || '')}</td></tr>` +
     `</tbody></table>` +
-    `<div class="foot">Generated by RepoForge (${escHtml(d.timestamp_utc || new Date().toISOString())}) · Deterministic sandbox verification harness (AI-assisted development disclosure).</div>` +
+    `<div class="foot">${escHtml(footText)}</div>` +
     `</div></body></html>`;
+}
+
+function buildScorecardMarkdown(d) {
+  const r = d.rubric || {};
+  const egressObs = (d.observed_egress_domains && d.observed_egress_domains.length)
+    ? d.observed_egress_domains.join(', ')
+    : 'none';
+  const violations = (d.egress_violations && d.egress_violations.length)
+    ? d.egress_violations.join(', ')
+    : 'none';
+  const disclosure = d.disclosure || 'Deterministic sandbox verification harness (AI-assisted development disclosure).';
+  return (
+    `# Evidence Card — \`${d.manifest_id || ''}\`\n\n` +
+    `- **Verdict:** \`${d.verdict || ''}\` · **Grade:** \`${r.grade || '?'}\` (\`${r.total ?? 0}/100\`)\n` +
+    `- **Rubric Breakdown:** Setup \`${r.setup_friction ?? 0}/25\` · OS Parity \`${r.cross_platform_parity ?? 0}/20\` · Egress \`${r.egress_hygiene ?? 0}/25\` · Cost \`${r.cost_transparency ?? 0}/15\` · Teardown \`${r.clean_teardown ?? 0}/15\`\n` +
+    `- **Commit SHA:** \`${d.repo_commit_sha || ''}\`\n` +
+    `- **Manifest SHA-256:** \`${d.manifest_sha256 || ''}\`\n` +
+    `- **Host OS/Arch:** \`${d.host_os_arch || ''}\`\n` +
+    `- **Cold Setup Time:** ${d.cold_setup_ms ?? 0} ms\n` +
+    `- **Peak RAM / Disk:** ${d.peak_rss_bytes ?? 0} B / ${d.peak_disk_bytes ?? 0} B\n` +
+    `- **Observed Egress Domains:** ${egressObs}\n` +
+    `- **Egress Violations:** ${violations}\n` +
+    `- **Measured Token Spend:** $${Number(d.measured_token_spend_usd || 0).toFixed(4)}\n` +
+    `- **Teardown Clean:** ${d.teardown_diff_clean}\n` +
+    `- **Timestamp (UTC):** ${d.timestamp_utc || new Date().toISOString()}\n` +
+    `- **Summary:** ${d.summary || ''}\n\n` +
+    `> ${disclosure}\n`
+  );
 }
 
 exportHtmlBtn.addEventListener('click', () => {
@@ -3373,6 +3423,37 @@ exportHtmlBtn.addEventListener('click', () => {
   a.click();
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
+});
+
+exportMdBtn.addEventListener('click', async () => {
+  const d = LAST_SCORECARDS[ACTIVE_ID];
+  if (!d) return;
+  const md = buildScorecardMarkdown(d);
+  let copied = false;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(md);
+      copied = true;
+    }
+  } catch (_) {}
+  if (!copied) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = md;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      copied = document.execCommand('copy');
+      document.body.removeChild(ta);
+    } catch (_) {}
+  }
+  if (copied) {
+    exportMdBtn.textContent = 'COPIED MD';
+    setTimeout(() => { exportMdBtn.textContent = 'COPY MARKDOWN'; }, 1500);
+  } else {
+    window.prompt('Copy Markdown Evidence Card:', md);
+  }
 });
 
 exportJsonBtn.addEventListener('click', async () => {
