@@ -3,7 +3,7 @@
 [![CI](https://github.com/4ndr0666/repoforge/actions/workflows/ci.yml/badge.svg)](https://github.com/4ndr0666/repoforge/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/4ndr0666/repoforge/actions/workflows/codeql.yml/badge.svg)](https://github.com/4ndr0666/repoforge/actions/workflows/codeql.yml)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/4ndr0666/repoforge/badge)](https://scorecard.dev/viewer/?uri=github.com/4ndr0666/repoforge)
-[![Release](https://img.shields.io/github/v/release/4ndr0666/repoforge?color=00e5ff)](https://github.com/4ndr0666/repoforge/releases/tag/v1.0.4)
+[![Release](https://img.shields.io/github/v/release/4ndr0666/repoforge?color=00e5ff)](https://github.com/4ndr0666/repoforge/releases/tag/v1.1.0)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-00e5ff.svg)](LICENSE)
 
 > I built RepoForge as a solution to a problem that [*The Next New Thing*](https://youtu.be/-6SHbxdXMRU) on YouTube doesn't know it has. The entire purpose of the show is to remove the feudality of knowledge that alienates so many novices. Whether from ignorance or intimidation, everyone deserves the empowerment of running open source. AI companies have capitalized on this fact and bridged the gap for regular people through harnesses. So too does *The Next New Thing* — this is that harness.
@@ -12,13 +12,13 @@ RepoForge is a **proxied, air-gapped, platform-agnostic Safety Layer** and local
 
 ## 30-Second Quickstart (No Rust Required)
 
-Pre-built native binaries ship on [GitHub Releases (`v1.0.4`)](https://github.com/4ndr0666/repoforge/releases/tag/v1.0.4) with `SHA256SUMS.txt`:
+Pre-built native binaries ship on [GitHub Releases (`v1.1.0`)](https://github.com/4ndr0666/repoforge/releases/tag/v1.1.0) with `SHA256SUMS.txt`:
 
 | Platform | Binary Archive |
 | --- | --- |
-| **macOS (Apple Silicon)** | [`repoforge-macos-aarch64.tar.gz`](https://github.com/4ndr0666/repoforge/releases/download/v1.0.4/repoforge-macos-aarch64.tar.gz) |
-| **Linux (`x86_64`)** | [`repoforge-linux-x86_64.tar.gz`](https://github.com/4ndr0666/repoforge/releases/download/v1.0.4/repoforge-linux-x86_64.tar.gz) |
-| **Windows (`x86_64`)** | [`repoforge-windows-x86_64.zip`](https://github.com/4ndr0666/repoforge/releases/download/v1.0.4/repoforge-windows-x86_64.zip) |
+| **macOS (Apple Silicon)** | [`repoforge-macos-aarch64.tar.gz`](https://github.com/4ndr0666/repoforge/releases/download/v1.1.0/repoforge-macos-aarch64.tar.gz) |
+| **Linux (`x86_64`)** | [`repoforge-linux-x86_64.tar.gz`](https://github.com/4ndr0666/repoforge/releases/download/v1.1.0/repoforge-linux-x86_64.tar.gz) |
+| **Windows (`x86_64`)** | [`repoforge-windows-x86_64.zip`](https://github.com/4ndr0666/repoforge/releases/download/v1.1.0/repoforge-windows-x86_64.zip) |
 
 Clone the manifest registry and launch the local workbench UI (binds `127.0.0.1:7878`):
 

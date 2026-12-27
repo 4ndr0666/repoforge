@@ -809,7 +809,7 @@ dependencies = [
 
 [[package]]
 name = "repoforge-adapters"
-version = "1.0.4"
+version = "1.1.0"
 dependencies = [
  "chrono",
  "ed25519-dalek",
@@ -824,7 +824,7 @@ dependencies = [
 
 [[package]]
 name = "repoforge-cli"
-version = "1.0.4"
+version = "1.1.0"
 dependencies = [
  "axum",
  "clap",
@@ -839,7 +839,7 @@ dependencies = [
 
 [[package]]
 name = "repoforge-core"
-version = "1.0.4"
+version = "1.1.0"
 dependencies = [
  "chrono",
  "ed25519-dalek",
@@ -857,7 +857,7 @@ dependencies = [
 
 [[package]]
 name = "repoforge-ui"
-version = "1.0.4"
+version = "1.1.0"
 dependencies = [
  "axum",
  "chrono",
@@ -1040,7 +1040,7 @@ dependencies = [
 
 [[package]]
 name = "sipe-guard"
-version = "1.0.4"
+version = "1.1.0"
 dependencies = [
  "axum",
  "chrono",
