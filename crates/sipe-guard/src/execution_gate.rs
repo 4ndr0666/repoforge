@@ -209,12 +209,11 @@ impl ExecutionGrant {
             resource_id: &self.resource_id,
             tenant_id: &self.tenant_id,
         };
-        let json_bytes = serde_json::to_vec(&payload).map_err(|e| {
-            ExecutionGateError::InvalidField {
+        let json_bytes =
+            serde_json::to_vec(&payload).map_err(|e| ExecutionGateError::InvalidField {
                 field: "grant",
                 reason: e.to_string(),
-            }
-        })?;
+            })?;
         let mut out = Vec::with_capacity(EXECUTION_GRANT_DOMAIN_PREFIX.len() + json_bytes.len());
         out.extend_from_slice(EXECUTION_GRANT_DOMAIN_PREFIX);
         out.extend_from_slice(&json_bytes);
@@ -513,12 +512,11 @@ impl StepUpCorrelation {
             resulting_task_basis: self.resulting_task_basis,
             step_up_approval_ref: &self.step_up_approval_ref,
         };
-        let json_bytes = serde_json::to_vec(&payload).map_err(|e| {
-            ExecutionGateError::InvalidField {
+        let json_bytes =
+            serde_json::to_vec(&payload).map_err(|e| ExecutionGateError::InvalidField {
                 field: "step_up_correlation",
                 reason: e.to_string(),
-            }
-        })?;
+            })?;
         let mut out =
             Vec::with_capacity(STEP_UP_CORRELATION_DOMAIN_PREFIX.len() + json_bytes.len());
         out.extend_from_slice(STEP_UP_CORRELATION_DOMAIN_PREFIX);

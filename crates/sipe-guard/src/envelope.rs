@@ -199,8 +199,8 @@ impl TaskEnvelope {
             task_basis: self.task_basis,
             task_iat: self.task_iat,
         };
-        let json_bytes = serde_json::to_vec(&payload)
-            .map_err(|e| EnvelopeError::InvalidJson(e.to_string()))?;
+        let json_bytes =
+            serde_json::to_vec(&payload).map_err(|e| EnvelopeError::InvalidJson(e.to_string()))?;
         let mut out = Vec::with_capacity(ENVELOPE_DOMAIN_PREFIX.len() + json_bytes.len());
         out.extend_from_slice(ENVELOPE_DOMAIN_PREFIX);
         out.extend_from_slice(&json_bytes);

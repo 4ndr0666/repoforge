@@ -12,8 +12,8 @@ use crate::discovery::{
     parse_rfc9728_strict, parse_rfc9728_value, DiscoveryError,
 };
 use crate::envelope::{
-    narrow_values, parse_envelope_value, parse_verifying_key_hex,
-    verify_and_enforce_consent_ref, EnvelopeError, TaskEnvelope,
+    narrow_values, parse_envelope_value, parse_verifying_key_hex, verify_and_enforce_consent_ref,
+    EnvelopeError, TaskEnvelope,
 };
 use crate::manifest_gate::{verify_signed_manifest, ManifestGateError, VerifiedManifestReceipt};
 use crate::taint::TaintTracker;

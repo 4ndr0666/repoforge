@@ -3,8 +3,8 @@ use rand_core::OsRng;
 use serde_json::{json, Value};
 use sipe_guard::envelope::{
     enforce_consent_ref, narrow, narrow_json, parse_envelope_strict, parse_envelope_value,
-    verify_and_enforce_consent_ref, EnvelopeError, TaskBasis, TaskEnvelope,
-    UnsignedEnvelopeParams, ALLOWED_ENVELOPE_KEYS, ENVELOPE_DOMAIN_PREFIX,
+    verify_and_enforce_consent_ref, EnvelopeError, TaskBasis, TaskEnvelope, UnsignedEnvelopeParams,
+    ALLOWED_ENVELOPE_KEYS, ENVELOPE_DOMAIN_PREFIX,
 };
 use sipe_guard::{GuardConfig, SipeGuardEngine};
 
@@ -156,7 +156,12 @@ fn undeclared_and_duplicate_keys_fail_closed_per_task_basis_5_2_4() {
     let parent_json = serde_json::to_string(&parent).unwrap();
     let child_with_extra = serde_json::to_string(&child_val).unwrap();
     assert_eq!(
-        narrow_json(&parent_json, &child_with_extra, &pk_hex, Some(1_800_000_100)),
+        narrow_json(
+            &parent_json,
+            &child_with_extra,
+            &pk_hex,
+            Some(1_800_000_100)
+        ),
         Err(EnvelopeError::UndeclaredKey("extra_scope".to_string()))
     );
 

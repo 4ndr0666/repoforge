@@ -398,7 +398,10 @@ pub fn build_router(engine: SipeGuardEngine) -> Router {
         .route("/guard/final-text", post(guard_final_text))
         .route("/guard/envelope/verify", post(guard_envelope_verify))
         .route("/guard/envelope/narrow", post(guard_envelope_narrow))
-        .route("/guard/envelope/consent-gate", post(guard_envelope_consent_gate))
+        .route(
+            "/guard/envelope/consent-gate",
+            post(guard_envelope_consent_gate),
+        )
         .layer(DefaultBodyLimit::max(MAX_GUARD_BODY_BYTES))
         .layer(axum::middleware::from_fn(localhost_security_middleware))
         .with_state(engine)

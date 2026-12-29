@@ -5,9 +5,8 @@ use sipe_guard::envelope::{TaskBasis, TaskEnvelope, UnsignedEnvelopeParams};
 use sipe_guard::execution_gate::{
     enforce_tenant_boundary, evaluate_cent_threshold, verify_step_up_approval, CrashMode,
     ExecutionGateError, ExecutionGrant, ExecutionLedger, GrantPermission, LedgerEntry,
-    ReconcileTarget,
-    SettlementOutcome, StepUpCorrelation, ThresholdComparison, UnsignedExecutionGrant,
-    UnsignedStepUpCorrelation,
+    ReconcileTarget, SettlementOutcome, StepUpCorrelation, ThresholdComparison,
+    UnsignedExecutionGrant, UnsignedStepUpCorrelation,
 };
 
 fn keypair() -> SigningKey {
@@ -151,7 +150,10 @@ fn ietf_wg_case1_single_use_84_usd_crash_reconciliation_and_zero_retry() {
             },
         )
         .unwrap();
-    assert_eq!(r_wrong_appr.outcome, SettlementOutcome::UnknownAfterDispatch);
+    assert_eq!(
+        r_wrong_appr.outcome,
+        SettlementOutcome::UnknownAfterDispatch
+    );
 
     // Exact matching operation_id + approval_ref resolves Confirmed.
     let r_after = ledger
@@ -390,7 +392,9 @@ fn ietf_wg_case4_immutable_task_origin_vs_step_up_approval() {
     )
     .unwrap();
 
-    assert!(verify_step_up_approval(&parent, &child_preserved, &valid_corr, &vk, Some(now)).is_ok());
+    assert!(
+        verify_step_up_approval(&parent, &child_preserved, &valid_corr, &vk, Some(now)).is_ok()
+    );
 
     // Invalid step-up: attempting to rewrite origin backward (autonomous -> human) MUST fail closed.
     let child_laundered = TaskEnvelope::sign_new(
@@ -421,23 +425,23 @@ fn ietf_wg_case4_immutable_task_origin_vs_step_up_approval() {
 #[test]
 fn hamr_deterministic_integer_cent_threshold_gt_vs_ge_five_percent() {
     // Baseline $100.00 (10000 cents), proposed $105.00 (10500 cents) -> exact 5.00% delta.
-    let exact_gt = evaluate_cent_threshold(10_000, 10_500, 5, ThresholdComparison::StrictlyGreater)
-        .unwrap();
+    let exact_gt =
+        evaluate_cent_threshold(10_000, 10_500, 5, ThresholdComparison::StrictlyGreater).unwrap();
     assert!(!exact_gt.exceeds_threshold);
     assert_eq!(exact_gt.delta_cents, 500);
 
-    let exact_ge = evaluate_cent_threshold(10_000, 10_500, 5, ThresholdComparison::GreaterOrEqual)
-        .unwrap();
+    let exact_ge =
+        evaluate_cent_threshold(10_000, 10_500, 5, ThresholdComparison::GreaterOrEqual).unwrap();
     assert!(exact_ge.exceeds_threshold);
 
     // Proposed $105.01 (10501 cents) -> 5.01% delta exceeds BOTH >5% and >=5%.
-    let over_gt = evaluate_cent_threshold(10_000, 10_501, 5, ThresholdComparison::StrictlyGreater)
-        .unwrap();
+    let over_gt =
+        evaluate_cent_threshold(10_000, 10_501, 5, ThresholdComparison::StrictlyGreater).unwrap();
     assert!(over_gt.exceeds_threshold);
     assert_eq!(over_gt.delta_cents, 501);
 
     // Proposed $104.99 (10499 cents) -> 4.99% delta passes BOTH.
-    let under_ge = evaluate_cent_threshold(10_000, 10_499, 5, ThresholdComparison::GreaterOrEqual)
-        .unwrap();
+    let under_ge =
+        evaluate_cent_threshold(10_000, 10_499, 5, ThresholdComparison::GreaterOrEqual).unwrap();
     assert!(!under_ge.exceeds_threshold);
 }
