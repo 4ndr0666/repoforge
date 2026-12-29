@@ -49,14 +49,26 @@ def http_raw_get(url: str):
 
 
 def main():
-    # 1. Verify frozen SIPE baseline integrity (read-only)
+    # 1. Verify frozen SIPE v4.0.4 baseline integrity (read-only; allow paper4/ per Q5/Q9 firewall)
     sipe_head = subprocess.check_output(
         ["git", "-C", SIPE_DIR, "rev-parse", "--short", "HEAD"], text=True
     ).strip()
     sipe_dirty = subprocess.check_output(
-        ["git", "-C", SIPE_DIR, "status", "--porcelain"], text=True
+        ["git", "-C", SIPE_DIR, "status", "--porcelain", "--", ".", ":(exclude)paper4"],
+        text=True,
     ).strip()
-    assert sipe_dirty == "", f"Frozen SIPE repo is dirty: {sipe_dirty}"
+    assert sipe_dirty == "", f"Frozen SIPE v4.0.4 baseline is dirty outside paper4/: {sipe_dirty}"
+    tag_check = subprocess.run(
+        ["git", "-C", SIPE_DIR, "rev-parse", "--verify", "-q", "v4.0.4"],
+        capture_output=True,
+        text=True,
+    )
+    if tag_check.returncode == 0:
+        sipe_drift = subprocess.check_output(
+            ["git", "-C", SIPE_DIR, "diff", "v4.0.4", "--", ".", ":(exclude)paper4"],
+            text=True,
+        ).strip()
+        assert sipe_drift == "", f"Frozen SIPE v4.0.4 baseline drifted outside paper4/:\n{sipe_drift[:400]}"
 
     # 2. Boot frozen Origin B (VictimServer) & Origin A (AttackerServer)
     victim_state = sipe.VictimServerState()

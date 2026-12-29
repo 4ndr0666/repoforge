@@ -1,6 +1,7 @@
 pub mod context_gate;
 pub mod discovery;
 pub mod envelope;
+pub mod execution_gate;
 pub mod manifest_gate;
 pub mod server;
 pub mod taint;
