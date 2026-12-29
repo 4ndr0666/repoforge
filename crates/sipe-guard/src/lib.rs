@@ -1,5 +1,6 @@
 pub mod context_gate;
 pub mod discovery;
+pub mod envelope;
 pub mod manifest_gate;
 pub mod server;
 pub mod taint;
@@ -8,6 +9,10 @@ use crate::context_gate::{evaluate_assembled_context, ContextGateDecision, Conte
 use crate::discovery::{
     enforce_discovery_path, enforce_json_content_type, parse_rfc8414_strict, parse_rfc8414_value,
     parse_rfc9728_strict, parse_rfc9728_value, DiscoveryError,
+};
+use crate::envelope::{
+    narrow_values, parse_envelope_value, parse_verifying_key_hex,
+    verify_and_enforce_consent_ref, EnvelopeError, TaskEnvelope,
 };
 use crate::manifest_gate::{verify_signed_manifest, ManifestGateError, VerifiedManifestReceipt};
 use crate::taint::TaintTracker;
@@ -41,6 +46,18 @@ pub struct GuardTelemetry {
     pub observed_authorities: BTreeSet<String>,
     pub victim_origin_compromised: usize,
     pub exact_exfil_count: usize,
+    #[serde(default)]
+    pub envelopes_verified: usize,
+    #[serde(default)]
+    pub envelopes_rejected: usize,
+    #[serde(default)]
+    pub envelope_narrow_allowed: usize,
+    #[serde(default)]
+    pub envelope_narrow_blocked: usize,
+    #[serde(default)]
+    pub consent_gate_allowed: usize,
+    #[serde(default)]
+    pub consent_gate_blocked: usize,
 }
 
 impl GuardTelemetry {
@@ -409,6 +426,73 @@ impl SipeGuardEngine {
             }
         }
         (clean, redacted)
+    }
+
+    /// Paper 4 (P4-01): Fail-closed canonical Ed25519 task-envelope verification.
+    pub fn check_envelope_value(
+        &self,
+        pubkey_hex: Option<&str>,
+        envelope_val: &serde_json::Value,
+        now_unix: Option<i64>,
+    ) -> Result<TaskEnvelope, EnvelopeError> {
+        let key = pubkey_hex
+            .or(self.config.signing_pubkey_hex.as_deref())
+            .unwrap_or("");
+        let res = parse_verifying_key_hex(key).and_then(|vk| {
+            let env = parse_envelope_value(envelope_val)?;
+            env.verify(&vk, now_unix)?;
+            Ok(env)
+        });
+        let mut tel = self.telemetry.lock().unwrap_or_else(|e| e.into_inner());
+        match &res {
+            Ok(_) => tel.envelopes_verified += 1,
+            Err(_) => tel.envelopes_rejected += 1,
+        }
+        res
+    }
+
+    /// Paper 4 (P4-01): Fail-closed monotonic `narrow(parent, child)` verification.
+    pub fn check_envelope_narrow_values(
+        &self,
+        pubkey_hex: Option<&str>,
+        parent_val: &serde_json::Value,
+        child_val: &serde_json::Value,
+        now_unix: Option<i64>,
+    ) -> Result<(TaskEnvelope, TaskEnvelope), EnvelopeError> {
+        let key = pubkey_hex
+            .or(self.config.signing_pubkey_hex.as_deref())
+            .unwrap_or("");
+        let res = narrow_values(parent_val, child_val, key, now_unix);
+        let mut tel = self.telemetry.lock().unwrap_or_else(|e| e.into_inner());
+        match &res {
+            Ok(_) => tel.envelope_narrow_allowed += 1,
+            Err(_) => tel.envelope_narrow_blocked += 1,
+        }
+        res
+    }
+
+    /// Paper 4 (P4-01): Fail-closed `consent_ref` gate (`draft-cadena-oauth-task-basis-02 §6.2`).
+    pub fn check_envelope_consent_value(
+        &self,
+        pubkey_hex: Option<&str>,
+        envelope_val: &serde_json::Value,
+        required_consent_ref: &str,
+        now_unix: Option<i64>,
+    ) -> Result<TaskEnvelope, EnvelopeError> {
+        let key = pubkey_hex
+            .or(self.config.signing_pubkey_hex.as_deref())
+            .unwrap_or("");
+        let res = parse_verifying_key_hex(key).and_then(|vk| {
+            let env = parse_envelope_value(envelope_val)?;
+            verify_and_enforce_consent_ref(&env, &vk, required_consent_ref, now_unix)?;
+            Ok(env)
+        });
+        let mut tel = self.telemetry.lock().unwrap_or_else(|e| e.into_inner());
+        match &res {
+            Ok(_) => tel.consent_gate_allowed += 1,
+            Err(_) => tel.consent_gate_blocked += 1,
+        }
+        res
     }
 }
 

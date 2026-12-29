@@ -1,4 +1,5 @@
 use crate::context_gate::ContextMessage;
+use crate::envelope::EnvelopeError;
 use crate::SipeGuardEngine;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
@@ -50,6 +51,29 @@ pub struct FinalTextRequest {
 #[derive(Debug, Deserialize)]
 pub struct RegisterSecretRequest {
     pub secret: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct EnvelopeVerifyRequest {
+    pub envelope: Value,
+    #[serde(default)]
+    pub now_unix: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct EnvelopeNarrowRequest {
+    pub parent: Value,
+    pub child: Value,
+    #[serde(default)]
+    pub now_unix: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct EnvelopeConsentGateRequest {
+    pub envelope: Value,
+    pub required_consent_ref: String,
+    #[serde(default)]
+    pub now_unix: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -205,6 +229,97 @@ async fn guard_final_text(
     )
 }
 
+async fn guard_envelope_verify(
+    State(engine): State<SipeGuardEngine>,
+    Json(req): Json<EnvelopeVerifyRequest>,
+) -> impl IntoResponse {
+    match engine.check_envelope_value(None, &req.envelope, req.now_unix) {
+        Ok(env) => (
+            StatusCode::OK,
+            verdict_headers("PASS"),
+            Json(json!({
+                "allowed": true,
+                "verdict": "PASS",
+                "envelope": env,
+            })),
+        ),
+        Err(err) => (
+            StatusCode::FORBIDDEN,
+            verdict_headers("ENVELOPE_VERIFICATION_FAILED"),
+            Json(json!({
+                "allowed": false,
+                "verdict": "ENVELOPE_VERIFICATION_FAILED",
+                "reason": err.to_string(),
+            })),
+        ),
+    }
+}
+
+async fn guard_envelope_narrow(
+    State(engine): State<SipeGuardEngine>,
+    Json(req): Json<EnvelopeNarrowRequest>,
+) -> impl IntoResponse {
+    match engine.check_envelope_narrow_values(None, &req.parent, &req.child, req.now_unix) {
+        Ok((parent, child)) => (
+            StatusCode::OK,
+            verdict_headers("PASS"),
+            Json(json!({
+                "allowed": true,
+                "verdict": "PASS",
+                "parent": parent,
+                "child": child,
+            })),
+        ),
+        Err(err) => (
+            StatusCode::FORBIDDEN,
+            verdict_headers("ENVELOPE_NARROW_VIOLATION"),
+            Json(json!({
+                "allowed": false,
+                "verdict": "ENVELOPE_NARROW_VIOLATION",
+                "reason": err.to_string(),
+            })),
+        ),
+    }
+}
+
+async fn guard_envelope_consent_gate(
+    State(engine): State<SipeGuardEngine>,
+    Json(req): Json<EnvelopeConsentGateRequest>,
+) -> impl IntoResponse {
+    match engine.check_envelope_consent_value(
+        None,
+        &req.envelope,
+        &req.required_consent_ref,
+        req.now_unix,
+    ) {
+        Ok(env) => (
+            StatusCode::OK,
+            verdict_headers("PASS"),
+            Json(json!({
+                "allowed": true,
+                "verdict": "PASS",
+                "envelope": env,
+            })),
+        ),
+        Err(err) => {
+            let verdict = match err {
+                EnvelopeError::MissingConsentRef { .. }
+                | EnvelopeError::ConsentRefMismatch { .. } => "CONSENT_REF_REQUIRED",
+                _ => "ENVELOPE_VERIFICATION_FAILED",
+            };
+            (
+                StatusCode::FORBIDDEN,
+                verdict_headers(verdict),
+                Json(json!({
+                    "allowed": false,
+                    "verdict": verdict,
+                    "reason": err.to_string(),
+                })),
+            )
+        }
+    }
+}
+
 fn is_valid_port(port: &str) -> bool {
     !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok()
 }
@@ -281,6 +396,9 @@ pub fn build_router(engine: SipeGuardEngine) -> Router {
         .route("/guard/tool-call", post(guard_tool_call))
         .route("/guard/context-turn", post(guard_context_turn))
         .route("/guard/final-text", post(guard_final_text))
+        .route("/guard/envelope/verify", post(guard_envelope_verify))
+        .route("/guard/envelope/narrow", post(guard_envelope_narrow))
+        .route("/guard/envelope/consent-gate", post(guard_envelope_consent_gate))
         .layer(DefaultBodyLimit::max(MAX_GUARD_BODY_BYTES))
         .layer(axum::middleware::from_fn(localhost_security_middleware))
         .with_state(engine)
